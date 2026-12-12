@@ -1,0 +1,147 @@
+import { integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+
+// Latest dashboard snapshot (single row, id = 1). Payload is the validated
+// JSON snapshot object written by saveSnapshot; the refresh agent replaces it
+// wholesale, pins and custom entries live in their own tables and survive.
+export const snapshots = sqliteTable("snapshots", {
+  id: integer("id").primaryKey(),
+  payload: text("payload").notNull(),
+  collectedAt: integer("collected_at", { mode: "timestamp_ms" }).notNull(),
+});
+
+// Things the user pinned from the dashboard (a project, skill, directory,
+// service, task or space). kind + refKey identify the snapshot item; label is
+// kept so a pin still reads sensibly if the item disappears from a snapshot.
+export const pins = sqliteTable(
+  "pins",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    kind: text("kind", {
+      enum: ["project", "skill", "dir", "service", "task", "space"],
+    }).notNull(),
+    refKey: text("ref_key").notNull(),
+    label: text("label").notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [uniqueIndex("pins_kind_ref_key").on(table.kind, table.refKey)],
+);
+
+// Capability-library registry （能力库）: one row per registered capability
+// that is not already derived from the snapshot, plus metadata overrides for
+// snapshot-derived items (a system skill, a connected service, a space).
+// refKey identifies the item: "skill:<name>", "service:<name>",
+// "space:<slug>" for derived items, "entry:<random>" for standalone
+// registrations (external tools installed from GitHub, hand-added entries).
+// Every display field is nullable: an override row only carries the fields
+// the user or the seed set, and the client merges it over the derived
+// defaults, so a snapshot refresh never wipes registry data and registry
+// data never duplicates a snapshot item.
+export const capabilityEntries = sqliteTable(
+  "capability_entries",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    refKey: text("ref_key").notNull(),
+    name: text("name"),
+    category: text("category", {
+      enum: [
+        "视频与媒体",
+        "文档与办公",
+        "项目与运营",
+        "生活服务",
+        "财务",
+        "健康",
+        "沟通与社交",
+        "系统与工具",
+      ],
+    }),
+    origin: text("origin", {
+      enum: ["系统自带", "自定义技能", "GitHub外装", "已连接服务", "我们建的空间"],
+    }),
+    description: text("description"),
+    sourceUrl: text("source_url"),
+    installedAt: text("installed_at"),
+    version: text("version"),
+    status: text("status", {
+      enum: ["常用", "偶尔", "没用过", "待更新"],
+    }),
+    note: text("note"),
+    // Enable/disable switch. For system skills this is a soft switch (the
+    // agent must not proactively use it and warns first); it never claims
+    // to uninstall anything. Null = never toggled = enabled.
+    disabled: integer("disabled", { mode: "boolean" }),
+    // Real usage record, written by logCapabilityUsage each time the agent
+    // actually uses the capability. Status （常用/偶尔/没用过） is derived
+    // from these when present; the status column stays as the estimate.
+    lastUsedAt: integer("last_used_at", { mode: "timestamp_ms" }),
+    useCount: integer("use_count").notNull().default(0),
+    // GitHub update check (GitHub外装 entries with a repo link only):
+    // latest upstream commit date, when it was checked, and the verdict.
+    // Checking only ever提示 — nothing auto-updates.
+    latestUpstreamAt: text("latest_upstream_at"),
+    updateCheckedAt: integer("update_checked_at", { mode: "timestamp_ms" }),
+    updateStatus: text("update_status", {
+      enum: ["update_available", "up_to_date", "check_failed", "unknown"],
+    }),
+    // Disable linkage: when the user switched it off, and when the agent
+    // confirmed the real disable was executed (custom skill moved out /
+    // external service stopped). Disabled + not executed = pending.
+    disabledAt: integer("disabled_at", { mode: "timestamp_ms" }),
+    disableExecutedAt: integer("disable_executed_at", { mode: "timestamp_ms" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [uniqueIndex("capability_entries_ref_key").on(table.refKey)],
+);
+
+// Whole-category enable/disable switches for the capability library
+// （整类停用，如整类「视频与媒体」). One row per toggled category.
+export const capabilityCategoryStates = sqliteTable(
+  "capability_category_states",
+  {
+    category: text("category", {
+      enum: [
+        "视频与媒体",
+        "文档与办公",
+        "项目与运营",
+        "生活服务",
+        "财务",
+        "健康",
+        "沟通与社交",
+        "系统与工具",
+      ],
+    }).primaryKey(),
+    disabled: integer("disabled", { mode: "boolean" }).notNull().default(false),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+);
+
+// Capability-library display preference (single row, id = 1). The 57
+// system-built-in items are hidden by default; showSystem persists the
+// user's choice to reveal them.
+export const capabilityDisplayPrefs = sqliteTable("capability_display_prefs", {
+  id: integer("id").primaryKey(),
+  showSystem: integer("show_system", { mode: "boolean" }).notNull().default(false),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Entries the user added by hand ("自己往里加需要放进去的"): a name, an
+// optional note and an optional link.
+export const customEntries = sqliteTable("custom_entries", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  title: text("title").notNull(),
+  note: text("note").notNull().default(""),
+  url: text("url"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
