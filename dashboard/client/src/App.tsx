@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshStatusLine, SafeAreaTopScrim } from "@hatch/space-sdk/client";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
@@ -15,7 +15,7 @@ LayoutGrid,
 Pencil,
 Pin,
 PinOff,
-Plug,
+SlidersHorizontal,
 Plus,
 RefreshCw,
 Search,
@@ -83,7 +83,11 @@ export function App() {
   const dashboard = useQuery({
     queryKey: ["dashboard"],
     queryFn: () => api.getDashboard({}),
-    refetchInterval: (query) => (query.state.data?.status.running ? 5000 : false),
+    refetchInterval: (query) =>
+      query.state.data?.status.running ||
+      Object.values(query.state.data?.sectionStatuses ?? {}).some((st) => st.running)
+        ? 5000
+        : false,
   });
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["dashboard"] });
 
@@ -92,14 +96,59 @@ export function App() {
     onError: () => {},
     onSettled: invalidate,
   });
+  const data = dashboard.data;
+  const snapshot = data?.snapshot ?? null;
+  const [sectionError, setSectionError] = useState<{
+    section: AgentSection;
+    message: string;
+  } | null>(null);
+  const refreshSection = useMutation({
+    mutationFn: (section: AgentSection) => api.refreshSection({ section }),
+    onMutate: (section) => {
+      if (sectionError?.section === section) setSectionError(null);
+    },
+    onError: (error, section) =>
+      setSectionError({
+        section,
+        message: `刷新没启动起来：${error.message}，先看原来的数据`,
+      }),
+    onSettled: invalidate,
+  });
+  // Real re-read of stored rows (置顶 / 能力库使用记录）: hits the server
+  // again instead of trusting what's already on screen.
+  const refetchDashboard = async () => {
+    const result = await dashboard.refetch();
+    if (result.error) throw new Error("重新读取失败，检查网络后再点一次");
+  };
+  const makeSectionRefresh = (section: AgentSection, label: string, hideUpdated = false): SectionRefreshProp => {
+    const status = data?.sectionStatuses[section];
+    const running =
+      Boolean(status?.running) ||
+      (refreshSection.isPending && refreshSection.variables === section);
+    const localError =
+      sectionError?.section === section && !running ? sectionError.message : "";
+    return {
+      ariaLabel: `刷新${label}`,
+      running,
+      disabled: running,
+      statusText: running
+        ? `正在重新查${label}…`
+        : localError ||
+          (status?.error
+            ? refreshErrorText(status.error, label)
+            : status?.asOf && !hideUpdated
+              ? `已更新 ${fmtDateTime(status.asOf)}`
+              : ""),
+      statusTone: localError || status?.error ? "error" : "dim",
+      onClick: () => refreshSection.mutate(section),
+    };
+  };
   const togglePin = useMutation({
     mutationFn: (args: { kind: PinKind; refKey: string; label: string }) =>
       api.togglePin(args),
     onSettled: invalidate,
   });
 
-  const data = dashboard.data;
-  const snapshot = data?.snapshot ?? null;
   const pinSet = useMemo(
     () => new Set((data?.pins ?? []).map((p) => `${p.kind}:${p.refKey}`)),
     [data?.pins],
@@ -109,6 +158,26 @@ export function App() {
     label,
     onToggle: () => togglePin.mutate({ kind, refKey, label }),
   });
+  const [tab, setTab] = useState<TabKey>("now");
+  const [pendingTarget, setPendingTarget] = useState<string | null>(null);
+  const [capFocus, setCapFocus] = useState<{ id: string; nonce: number } | null>(null);
+  const navigate = (target: string) => {
+    const dest = tabForTarget(target);
+    setTab(dest);
+    if (dest === "capability" && target.startsWith("item-")) {
+      setCapFocus({ id: target, nonce: Date.now() });
+    }
+    setPendingTarget(target);
+  };
+  useEffect(() => {
+    if (!pendingTarget) return;
+    const t = window.setTimeout(() => {
+      scrollToId(pendingTarget);
+      setPendingTarget(null);
+    }, 80);
+    return () => window.clearTimeout(t);
+  }, [pendingTarget, tab]);
+
   const capabilities = useMemo(
     () =>
       snapshot
@@ -121,20 +190,23 @@ export function App() {
     [snapshot, data?.capabilityEntries, data?.capabilityCategoryStates],
   );
 
+  const alerts =
+    data && snapshot
+      ? buildHealthAlerts(snapshot, capabilities, data.status, Date.now(), data.quota)
+      : [];
+
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
       <SafeAreaTopScrim backgroundColor="var(--bg)" />
       <main className="mx-auto w-full max-w-3xl px-4 pb-10">
-        {/* 数据更新时间 + 手动刷新 */}
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pt-4">
-          <p className="text-sm text-[var(--dim)]">
+        <div className="flex items-center gap-2 pt-3">
+          <p className="min-w-0 flex-1 truncate text-sm text-[var(--dim)]">
             {snapshot ? (
               <>
                 数据更新于{" "}
                 <span className="mono text-[var(--text)]">
                   {fmtDateTime(snapshot.collectedAt)}
                 </span>
-                ，每天自动刷新一次
               </>
             ) : (
               "还没有采集到数据"
@@ -144,25 +216,27 @@ export function App() {
             type="button"
             onClick={() => refresh.mutate()}
             disabled={refresh.isPending || data?.status.running}
-            className="ml-auto inline-flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 py-1.5 text-sm font-medium text-[var(--on-accent)] disabled:opacity-50"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 py-1.5 text-sm font-medium text-[var(--on-accent)] disabled:opacity-50"
           >
             <RefreshCw size={15} className={data?.status.running ? "animate-spin" : ""} />
-            {data?.status.running ? "刷新中…" : "手动刷新"}
+            {data?.status.running ? "刷新中…" : "全部刷新"}
           </button>
         </div>
-        <RefreshStatusLine
-          status={data?.status}
-          mutation={refresh}
-          locale="zh-CN"
-          text={{
-            refreshing: "正在重新采集…",
-            updated: "已更新 {time}",
-            lastUpdated: "上次更新 {time}",
-            failed: "这次刷新没成功，先看上次的数据",
-            slow: "刷新比平时慢，可能还在跑",
-          }}
-          className="mt-1 min-h-4 text-xs text-[var(--dim)]"
-        />
+        {(data?.status.running || data?.status.error) && (
+          <RefreshStatusLine
+            status={data?.status}
+            mutation={refresh}
+            locale="zh-CN"
+            text={{
+              refreshing: "正在重新采集全部数据…",
+              updated: "已更新 {time}",
+              lastUpdated: "上次更新 {time}",
+              failed: "这次刷新没成功，先看上次的数据",
+              slow: "刷新比平时慢，可能还在跑",
+            }}
+            className="mt-1 text-xs text-[var(--dim)]"
+          />
+        )}
 
         {dashboard.isPending && <DashboardSkeleton />}
         {dashboard.error && (
@@ -173,43 +247,163 @@ export function App() {
 
         {data && !snapshot && (
           <>
-            <QuotaSection quota={data.quota} />
-            <div className="mt-10 rounded-[var(--radius)] bg-[var(--surface)] p-6 text-center">
-            <p className="text-base font-medium">仪表盘还没数据</p>
-            <p className="mt-2 text-sm text-[var(--dim)]">
-              点上面的「手动刷新」，小弟会把项目、任务、技能、文件这些现况采集进来。
-            </p>
+            <QuotaSection quota={data.quota} refresh={makeSectionRefresh("quota", "额度", true)} />
+            <div className="mt-6 rounded-[var(--radius)] bg-[var(--surface)] p-6 text-center">
+              <p className="text-base font-medium">仪表盘还没数据</p>
+              <p className="mt-2 text-sm text-[var(--dim)]">
+                点上面的「全部刷新」，小弟会把项目、任务、技能、文件这些现况采集进来。
+              </p>
             </div>
           </>
         )}
 
         {data && snapshot && (
           <>
-            <NavChips />
-            <QuotaSection quota={data.quota} />
-            <Overview
-              snapshot={snapshot}
-              capabilities={capabilities}
-              status={data.status}
-              quota={data.quota}
-            />
-            <PinnedSection data={data} onChanged={invalidate} />
-            <ProjectsSection snapshot={snapshot} pinProps={pinProps} />
-            <TasksSection snapshot={snapshot} pinProps={pinProps} />
-            <SpacesSection snapshot={snapshot} pinProps={pinProps} />
-            <CapabilitySection
-              capabilities={capabilities}
-              showSystem={data.showSystemCapabilities}
-              pinProps={pinProps}
-              onChanged={invalidate}
-            />
-            <DirsSection snapshot={snapshot} pinProps={pinProps} />
-            <ServicesSection snapshot={snapshot} pinProps={pinProps} />
-            <MemorySection snapshot={snapshot} />
+            <TabBar tab={tab} onChange={setTab} alertCount={alerts.length} />
+            {tab === "now" && (
+              <>
+                <AlertsCard
+                  alerts={alerts}
+                  collectedAt={snapshot.collectedAt}
+                  onNavigate={navigate}
+                />
+                <QuotaSection
+                  quota={data.quota}
+                  refresh={makeSectionRefresh("quota", "额度", true)}
+                />
+                <SummaryStrip snapshot={snapshot} onNavigate={navigate} />
+                <PinnedSection
+                  data={data}
+                  onChanged={invalidate}
+                  onRefetch={refetchDashboard}
+                  onNavigate={navigate}
+                />
+              </>
+            )}
+            {tab === "projects" && (
+              <>
+                <ProjectsSection
+                  snapshot={snapshot}
+                  pinProps={pinProps}
+                  refresh={makeSectionRefresh("projects", "项目与目标")}
+                  focusId={pendingTarget}
+                />
+                <TasksSection
+                  snapshot={snapshot}
+                  pinProps={pinProps}
+                  refresh={makeSectionRefresh("tasks", "定时任务")}
+                />
+                <SpacesSection
+                  snapshot={snapshot}
+                  pinProps={pinProps}
+                  refresh={makeSectionRefresh("spaces", "我的空间")}
+                />
+              </>
+            )}
+            {tab === "capability" && (
+              <CapabilitySection
+                capabilities={capabilities}
+                showSystem={data.showSystemCapabilities}
+                pinProps={pinProps}
+                onChanged={invalidate}
+                onRefetch={refetchDashboard}
+                servicesRefresh={makeSectionRefresh("services", "已连接服务")}
+                focus={capFocus}
+              />
+            )}
+            {tab === "files" && (
+              <>
+                <DirsSection
+                  snapshot={snapshot}
+                  pinProps={pinProps}
+                  refresh={makeSectionRefresh("dirs", "工作区文件")}
+                  focusId={pendingTarget}
+                />
+                <MemorySection
+                  snapshot={snapshot}
+                  refresh={makeSectionRefresh("memory", "记忆概览")}
+                />
+              </>
+            )}
           </>
         )}
       </main>
     </div>
+  );
+}
+
+type TabKey = "now" | "projects" | "capability" | "files";
+
+function tabForTarget(target: string): TabKey {
+  if (
+    target.startsWith("item-project-") ||
+    target.startsWith("item-task-") ||
+    target.startsWith("item-space-") ||
+    ["sec-projects", "sec-tasks", "sec-spaces"].includes(target)
+  )
+    return "projects";
+  if (
+    target.startsWith("item-skill-") ||
+    target.startsWith("item-service-") ||
+    target.startsWith("item-cap-") ||
+    ["sec-capabilities", "sec-services"].includes(target)
+  )
+    return "capability";
+  if (
+    target.startsWith("item-dir-") ||
+    ["sec-dirs", "sec-memory"].includes(target)
+  )
+    return "files";
+  return "now";
+}
+
+function TabBar({
+  tab,
+  onChange,
+  alertCount,
+}: {
+  tab: TabKey;
+  onChange: (t: TabKey) => void;
+  alertCount: number;
+}) {
+  const tabs: Array<{ key: TabKey; label: string; icon: ReactNode }> = [
+    { key: "now", label: "现在", icon: <Gauge size={16} /> },
+    { key: "projects", label: "项目", icon: <Target size={16} /> },
+    { key: "capability", label: "能力库", icon: <Blocks size={16} /> },
+    { key: "files", label: "文件", icon: <FolderOpen size={16} /> },
+  ];
+  return (
+    <nav
+      aria-label="页签"
+      className="sticky top-0 z-10 -mx-4 mt-3 bg-[var(--bg)]/95 px-4 py-2 backdrop-blur"
+    >
+      <div className="grid grid-cols-4 gap-1 rounded-full bg-[var(--surface)] p-1">
+        {tabs.map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            aria-pressed={tab === t.key}
+            onClick={() => onChange(t.key)}
+            className={`relative inline-flex items-center justify-center gap-1 rounded-full px-2 text-sm font-medium ${
+              tab === t.key
+                ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                : "text-[var(--dim)]"
+            }`}
+          >
+            {t.icon}
+            {t.label}
+            {t.key === "now" && alertCount > 0 && (
+              <span
+                aria-label={`${alertCount} 件事要注意`}
+                className="absolute -right-0.5 -top-0.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1 text-[11px] font-semibold text-white"
+              >
+                {alertCount}
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+    </nav>
   );
 }
 
@@ -223,51 +417,51 @@ type PinPropsFn = (
 // content arriving does not shove everything down.
 function DashboardSkeleton() {
   return (
-    <div aria-label="正在加载" className="mt-4 space-y-2.5">
-      <div className="h-9 rounded-full bg-[var(--surface)]" />
+    <div aria-label="正在加载" className="mt-3 space-y-2.5">
+      <div className="h-[52px] rounded-full bg-[var(--surface)]" />
+      <div className="h-11 rounded-[var(--radius)] bg-[var(--surface)]" />
       {[0, 1, 2].map((i) => (
-        <div key={i} className="h-[112px] rounded-[var(--radius)] bg-[var(--surface)] sm:h-[92px]" />
+        <div key={i} className="h-[92px] rounded-[var(--radius)] bg-[var(--surface)]" />
       ))}
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-        {[0, 1, 2, 3, 4, 5].map((i) => (
-          <div key={i} className="h-[104px] rounded-[var(--radius)] bg-[var(--surface)]" />
-        ))}
-      </div>
       <p className="pt-2 text-center text-sm text-[var(--dim)]">正在加载，马上好…</p>
     </div>
   );
 }
 
-function NavChips() {
-  const items: Array<[string, string]> = [
-    ["额度", "sec-quota"],
-    ["概览", "sec-overview"],
-    ["置顶", "sec-pinned"],
-    ["项目", "sec-projects"],
-    ["任务", "sec-tasks"],
-    ["空间", "sec-spaces"],
-    ["能力库", "sec-capabilities"],
-    ["文件", "sec-dirs"],
-    ["服务", "sec-services"],
-    ["记忆", "sec-memory"],
-  ];
-  return (
-    <nav
-      aria-label="分区导航"
-      className="sticky top-0 z-10 -mx-4 mt-4 flex h-[52px] items-center gap-1.5 overflow-x-auto bg-[var(--bg)]/90 px-4 py-2 backdrop-blur [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-    >
-      {items.map(([label, id]) => (
-        <button
-          key={id}
-          type="button"
-          onClick={() => scrollToId(id)}
-          className="shrink-0 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-sm text-[var(--dim)]"
-        >
-          {label}
-        </button>
-      ))}
-    </nav>
-  );
+type AgentSection =
+  | "quota"
+  | "projects"
+  | "tasks"
+  | "spaces"
+  | "dirs"
+  | "services"
+  | "memory";
+
+// Per-section quick-refresh button state. Every button does real work:
+// agent sections re-collect that slice, 概览 re-collects everything,
+// 置顶/能力库 re-read stored rows (能力库 also checks GitHub updates).
+interface SectionRefreshProp {
+  ariaLabel: string;
+  running: boolean;
+  disabled: boolean;
+  statusText: string;
+  statusTone: "dim" | "error";
+  onClick: () => void;
+}
+
+// Turn the refresh machinery's English failure into plain Chinese.
+function refreshErrorText(error: string, label: string): string {
+  if (error.includes("could not start"))
+    return `${label}刷新没启动起来，先看原来的数据，过会儿再点`;
+  if (error.includes("found no data") || error.includes("no data"))
+    return `这次没查到${label}的数据，先看原来的，过会儿再点`;
+  if (error.includes("taking longer"))
+    return `${label}刷新比平时慢，可能还在跑，先看原来的数据`;
+  if (error.includes("didn't finish") || error.includes("did not finish"))
+    return `${label}上次刷新没跑完，先看原来的数据，再点一次`;
+  if (error.includes("saving"))
+    return `${label}查到了但没存上，先看原来的数据，再点一次`;
+  return `${label}刷新没成功，先看原来的数据，再点一次`;
 }
 
 function Section({
@@ -275,27 +469,69 @@ function Section({
   icon,
   title,
   aside,
-  hint,
+  refresh,
+  collapsible,
+  defaultOpen = true,
   children,
 }: {
   id: string;
   icon: ReactNode;
   title: string;
   aside?: string;
-  // One plain-language line saying what this section is for.
-  hint?: string;
+  refresh?: SectionRefreshProp;
+  collapsible?: boolean;
+  defaultOpen?: boolean;
   children: ReactNode;
 }) {
+  const [open, setOpen] = useState(defaultOpen);
+  const bodyVisible = !collapsible || open;
   return (
-    <section id={id} className="mt-8 scroll-mt-16">
-      <div className="mb-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-        <span className="translate-y-0.5 text-[var(--accent)]">{icon}</span>
-        <h2 className="shrink-0 text-lg font-semibold">{title}</h2>
-        {aside && <span className="min-w-0 text-xs text-[var(--dim)]">{aside}</span>}
+    <section id={id} className="mt-6 scroll-mt-20">
+      <div className="mb-2 flex items-center gap-x-2">
+        <span className="shrink-0 text-[var(--accent)]">{icon}</span>
+        <h2 className="shrink-0 text-base font-semibold">{title}</h2>
+        {aside && (
+          <span className="min-w-0 truncate text-xs text-[var(--dim)]">{aside}</span>
+        )}
+        <span className="ml-auto flex shrink-0 items-center gap-1">
+          {refresh && (
+            <button
+              type="button"
+              aria-label={refresh.ariaLabel}
+              onClick={refresh.onClick}
+              disabled={refresh.disabled}
+              className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 text-xs text-[var(--accent)] disabled:opacity-50"
+            >
+              <RefreshCw size={13} className={refresh.running ? "animate-spin" : ""} />
+              {refresh.running ? "刷新中" : "刷新"}
+            </button>
+          )}
+          {collapsible && (
+            <button
+              type="button"
+              aria-expanded={open}
+              aria-label={`${open ? "收起" : "展开"}${title}`}
+              onClick={() => setOpen((v) => !v)}
+              className="rounded-full p-1.5 text-[var(--dim)]"
+            >
+              <ChevronDown size={18} className={open ? "rotate-180" : ""} />
+            </button>
+          )}
+        </span>
       </div>
-      {hint && <p className="mb-3 text-xs leading-5 text-[var(--dim)]">{hint}</p>}
-      {!hint && <div className="mb-2" />}
-      {children}
+      {refresh?.statusText ? (
+        <p
+          role="status"
+          className={`mb-2 truncate text-xs ${
+            refresh.statusTone === "error"
+              ? "text-red-600 dark:text-red-400"
+              : "text-[var(--dim)]"
+          }`}
+        >
+          {refresh.statusText}
+        </p>
+      ) : null}
+      {bodyVisible && children}
     </section>
   );
 }
@@ -330,6 +566,16 @@ function PinButton({
 // 85-95 orange, >=95 red; locked grey; not-connected dashed.
 function fmtPct(pct: number): string {
   return `${Number.isInteger(pct) ? pct : pct.toFixed(1)}%`;
+}
+
+// Invite-reward pool left, in tokens. The source reports it rounded
+// (X B), so callers prefix 约. Keep one decimal at most: X B, 1.5M.
+function fmtTokens(tokens: number): string {
+  const trim = (v: number) => `${Number.isInteger(v) ? v : v.toFixed(1)}`;
+  if (tokens >= 1_000_000_000) return `${trim(tokens / 1_000_000_000)}B`;
+  if (tokens >= 1_000_000) return `${trim(tokens / 1_000_000)}M`;
+  if (tokens >= 1_000) return `${trim(tokens / 1_000)}K`;
+  return `${Math.round(tokens)}`;
 }
 
 function quotaBarColor(pct: number): string {
@@ -369,13 +615,13 @@ function QuotaBar({ pct, colorClass }: { pct: number; colorClass: string }) {
   );
 }
 
-// One fixed-height quota row: title line, bar, two-line detail.
 function QuotaRow({
   title,
   badge,
   right,
   bar,
-  detail,
+  primary,
+  more,
   dashed,
   dimmed,
 }: {
@@ -383,16 +629,16 @@ function QuotaRow({
   badge?: string;
   right: ReactNode;
   bar: ReactNode;
-  detail: string;
+  primary: string;
+  more?: string;
   dashed?: boolean;
   dimmed?: boolean;
 }) {
+  const [open, setOpen] = useState(false);
   return (
     <div
-      className={`flex h-[112px] flex-col justify-center gap-1.5 rounded-[var(--radius)] px-4 sm:h-[92px] ${
-        dashed
-          ? "border border-dashed border-[var(--border)]"
-          : "bg-[var(--surface)]"
+      className={`rounded-[var(--radius)] px-4 py-3 ${
+        dashed ? "border border-dashed border-[var(--border)]" : "bg-[var(--surface)]"
       } ${dimmed ? "opacity-70" : ""}`}
     >
       <div className="flex items-baseline gap-2">
@@ -404,38 +650,132 @@ function QuotaRow({
         )}
         <span className="mono ml-auto shrink-0 text-base font-semibold">{right}</span>
       </div>
-      {bar}
-      <p className="line-clamp-2 min-h-10 text-xs leading-5 text-[var(--dim)] sm:min-h-5">
-        {detail}
-      </p>
+      <div className="mt-2">{bar}</div>
+      <div className="mt-1.5 flex items-start gap-2">
+        <p className="min-w-0 flex-1 text-xs leading-5 text-[var(--dim)]">{primary}</p>
+        {more && (
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-label={`${open ? "收起" : "展开"}${title}额度详情`}
+            onClick={() => setOpen((v) => !v)}
+            className="shrink-0 text-xs font-medium text-[var(--accent)]"
+            style={{ minHeight: "1.25rem" }}
+          >
+            {open ? "收起" : "详情"}
+          </button>
+        )}
+      </div>
+      {open && more && (
+        <p className="mt-1 text-xs leading-5 text-[var(--dim)]">{more}</p>
+      )}
     </div>
   );
 }
 
-function githubAccountDetail(a: GithubQuotaAccount): string {
+// GitHub Actions quota resets on the 1st of each month at 00:00 UTC,
+// which is 08:00 Beijing time the same day.
+function nextGithubReset(now: number): Date {
+  const d = new Date(now);
+  let candidate = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
+  if (candidate <= now) {
+    candidate = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
+  }
+  return new Date(candidate);
+}
+
+function fmtResetDayTime(date: Date, now: number): string {
+  const year =
+    date.getUTCFullYear() !== new Date(now).getFullYear()
+      ? `${date.getUTCFullYear()}年`
+      : "";
+  return `${year}${date.getUTCMonth() + 1}月1日 08:00`;
+}
+
+function fmtMonthDayTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${hh}:${mm}`;
+}
+
+function countdownText(targetMs: number, now: number): string {
+  const diff = targetMs - now;
+  if (diff <= 0) return "已到重置时间，点刷新看新额度";
+  const days = Math.floor(diff / 86_400_000);
+  const hours = Math.floor((diff % 86_400_000) / 3_600_000);
+  const minutes = Math.floor((diff % 3_600_000) / 60_000);
+  if (days >= 1) return `还剩 ${days} 天${hours > 0 ? ` ${hours} 小时` : ""}`;
+  if (hours >= 1) return `还剩 ${hours} 小时${minutes > 0 ? ` ${minutes} 分` : ""}`;
+  return `还剩 ${Math.max(1, minutes)} 分钟`;
+}
+
+function githubResetText(now: number): string {
+  const reset = nextGithubReset(now);
+  return `${fmtResetDayTime(reset, now)}重置（每月1号，${countdownText(reset.getTime(), now)}）`;
+}
+
+// Remaining money/minutes + roughly how many more compile rounds it buys
+// at this month's average cost per round. Estimate stays labelled.
+function githubRemainingText(a: GithubQuotaAccount): string {
+  const parts: string[] = [];
+  if (a.gross_usd != null && a.included_usd_ref != null) {
+    const remaining = a.included_usd_ref - a.gross_usd;
+    if (remaining > 0) {
+      parts.push(`还剩约 $${remaining.toFixed(2)}`);
+      if (a.runs != null && a.runs > 0 && a.gross_usd > 0) {
+        const rounds = Math.floor(remaining / (a.gross_usd / a.runs));
+        parts.push(`按本月平均还够约 ${rounds} 轮`);
+      }
+    } else if (a.net_usd != null && a.net_usd > 0) {
+      parts.push(`免费额度已用完，已超出 $${a.net_usd.toFixed(2)}`);
+    } else {
+      parts.push("免费额度已用完");
+    }
+  } else if (a.minutes_used != null && a.included_minutes != null) {
+    const remaining = Math.max(0, a.included_minutes - a.minutes_used);
+    parts.push(`还剩 ${Math.round(remaining)} 分钟`);
+  }
+  return parts.join("，");
+}
+
+function githubPrimaryText(a: GithubQuotaAccount, now: number): string {
+  const reset = githubResetText(now);
+  if (a.manual_status === "locked") return `不再编译 · 下次${reset}`;
+  if (a.status === "not_connected")
+    return `${a.message || "待填令牌，填完自动出数"} · 下次${reset}`;
+  if (a.status === "error")
+    return `${a.message || "查询出错，点刷新再查"} · 下次${reset}`;
+  const remaining = githubRemainingText(a);
+  return [remaining, reset].filter(Boolean).join(" · ") || reset;
+}
+
+function githubMoreText(a: GithubQuotaAccount): string {
+  const parts: string[] = [];
   if (a.manual_status === "locked") {
-    const tail =
+    parts.push(
       a.status === "not_connected"
         ? "令牌待填，填后可核实数"
-        : a.message || "待补 user 权限核官方数";
-    return `额度用尽，不再编译 · ${tail}`;
-  }
-  if (a.status === "not_connected") {
-    return a.message || "待填令牌，填完自动出数";
-  }
-  if (a.status === "error") {
-    return a.message || "查询出错，刷新后再看";
-  }
-  const parts: string[] = [];
-  if (a.runs != null) {
-    parts.push(
-      `本月 ${a.runs} 轮（成功 ${a.runs_success ?? 0} · 失败 ${a.runs_failure ?? 0}）`,
+        : a.message || "待核官方数",
     );
   }
-  if (a.mac_minutes != null) parts.push(`mac 分钟 ${a.mac_minutes}`);
+  if (a.runs != null) {
+    const failShare =
+      a.runs > 0 && a.runs_failure != null
+        ? Math.round((a.runs_failure / a.runs) * 100)
+        : null;
+    parts.push(
+      `本月 ${a.runs} 轮（成功 ${a.runs_success ?? 0} · 失败 ${a.runs_failure ?? 0}${
+        failShare !== null && failShare >= 50
+          ? `，失败占 ${failShare}%，攒批能省额度`
+          : ""
+      }）`,
+    );
+  }
   if (a.gross_usd != null) {
     parts.push(
-      `${a.estimate ? "估算" : "已用"} $${a.gross_usd.toFixed(2)}${
+      `${a.estimate ? "估算已用" : "已用"} $${a.gross_usd.toFixed(2)}${
         a.included_usd_ref != null ? `/$${a.included_usd_ref} 参考` : ""
       }`,
     );
@@ -446,15 +786,19 @@ function githubAccountDetail(a: GithubQuotaAccount): string {
       }`,
     );
   }
-  if (a.estimate) {
-    parts.push("按本月编译记录估的，不是官方账单数");
-  } else if (a.alert_message) {
-    parts.push(a.alert_message);
-  }
-  return parts.join(" · ") || "暂无用量数据";
+  if (a.estimate) parts.push("按编译记录估的，非官方账单数");
+  else if (a.alert_message) parts.push(a.alert_message);
+  if (a.checked_at) parts.push(`${fmtDateTime(a.checked_at)} 查`);
+  return parts.join(" · ");
 }
 
-function QuotaSection({ quota }: { quota: Dashboard["quota"] }) {
+function QuotaSection({
+  quota,
+  refresh,
+}: {
+  quota: Dashboard["quota"];
+  refresh: SectionRefreshProp;
+}) {
   const [showAddHelp, setShowAddHelp] = useState(false);
   const now = Date.now();
   const muse = quota?.muse ?? null;
@@ -468,73 +812,113 @@ function QuotaSection({ quota }: { quota: Dashboard["quota"] }) {
   return (
     <Section
       id="sec-quota"
-      icon={<Gauge size={19} />}
+      icon={<Gauge size={18} />}
       title="额度"
-      hint="还剩多少、什么时候重置，一眼看清。百分比是已经用掉的。"
       aside={
         quota
-          ? `查于 ${fmtDateTime(quota.checked_at)}${stale ? " · 已旧，刷新后更新" : ""} · 每日刷新顺带查`
+          ? `百分比是已用的 · 查于 ${fmtDateTime(quota.checked_at)}${stale ? " · 已旧" : ""}`
           : "还没查过"
       }
+      refresh={refresh}
     >
       {!quota ? (
-        <div className="flex h-[112px] flex-col items-center justify-center rounded-[var(--radius)] border border-dashed border-[var(--border)] px-4 text-center sm:h-[92px]">
+        <div className="rounded-[var(--radius)] border border-dashed border-[var(--border)] px-4 py-4 text-center">
           <p className="text-sm font-medium">额度还没采集</p>
           <p className="mt-1 text-xs text-[var(--dim)]">
-            点上面的「手动刷新」，或在聊天里让小弟查一次，就会显示在这里。
+            点上面的「全部刷新」，或在聊天里让小弟查一次。
           </p>
         </div>
       ) : (
-        <div className="space-y-2.5">
+        <div className="space-y-2">
           {muse ? (
-            <QuotaRow
-              title="Muse"
-              badge={muse.plan_label}
-              right={
-                <span className={quotaTextColor(muse.used_pct)}>
-                  {fmtPct(muse.used_pct)}
-                </span>
-              }
-              bar={<QuotaBar pct={muse.used_pct} colorClass={quotaBarColor(muse.used_pct)} />}
-              detail={[
-                muse.reset_at ? `${fmtDateTime(muse.reset_at)} 重置` : "",
-                muse.invite_reward_used_pct !== null
-                  ? `邀请奖励已用 ${fmtPct(muse.invite_reward_used_pct)}`
-                  : "",
-                `${fmtDateTime(muse.checked_at)} 实查${isStaleQuota(muse.checked_at, now) ? " · 已旧" : ""}`,
-                muse.note,
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            />
+            <>
+              <QuotaRow
+                title="Muse"
+                badge={muse.plan_label}
+                right={
+                  <span className={quotaTextColor(muse.used_pct)}>
+                    {fmtPct(muse.used_pct)}
+                  </span>
+                }
+                bar={<QuotaBar pct={muse.used_pct} colorClass={quotaBarColor(muse.used_pct)} />}
+                primary={[
+                  `还剩 ${fmtPct(Math.max(0, 100 - muse.used_pct))}`,
+                  muse.reset_at
+                    ? `${fmtMonthDayTime(muse.reset_at)}重置（${countdownText(new Date(muse.reset_at).getTime(), now)}）`
+                    : "重置时间还没查到",
+                ].join(" · ")}
+                more={[
+                  `${fmtDateTime(muse.checked_at)} 实查${isStaleQuota(muse.checked_at, now) ? " · 已旧，点刷新重查" : ""}`,
+                  muse.note,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              />
+              {/* 邀请奖励额度：不会过期、用一点少一点的完整池子，
+                  与周额度并排可视化。数字只来自 subscription-status
+                  实查（刷新真查），查不到就如实标未查，不写死。 */}
+              {muse.invite_reward_used_pct !== null ? (
+                <QuotaRow
+                  title="Muse · 邀请奖励"
+                  badge="不会过期"
+                  right={
+                    <span className={quotaTextColor(muse.invite_reward_used_pct)}>
+                      {fmtPct(muse.invite_reward_used_pct)}
+                    </span>
+                  }
+                  bar={
+                    <QuotaBar
+                      pct={muse.invite_reward_used_pct}
+                      colorClass={quotaBarColor(muse.invite_reward_used_pct)}
+                    />
+                  }
+                  primary={[
+                    `还剩 ${fmtPct(Math.max(0, 100 - muse.invite_reward_used_pct))}`,
+                    muse.invite_reward_remaining_tokens != null
+                      ? `约 ${fmtTokens(muse.invite_reward_remaining_tokens)} tokens`
+                      : "剩余量点刷新查",
+                    "不过期，用一点少一点",
+                  ].join(" · ")}
+                  more={[
+                    "周额度用完后从这里扣",
+                    `${fmtDateTime(muse.checked_at)} 实查${isStaleQuota(muse.checked_at, now) ? " · 已旧，点刷新重查" : ""}`,
+                  ].join(" · ")}
+                />
+              ) : (
+                <QuotaRow
+                  title="Muse · 邀请奖励"
+                  badge="不会过期"
+                  right={<span className="text-[var(--dim)]">未查</span>}
+                  bar={<QuotaBar pct={0} colorClass="bg-[var(--border)]" />}
+                  primary="还没查到邀请奖励额度，点刷新真查一次"
+                  dashed
+                />
+              )}
+            </>
           ) : (
             <QuotaRow
               title="Muse"
               right={<span className="text-[var(--dim)]">未查</span>}
               bar={<QuotaBar pct={0} colorClass="bg-[var(--border)]" />}
-              detail="还没查到 Muse 额度，在聊天里让小弟查一次写入"
+              primary="还没查到 Muse 额度，在聊天里让小弟查一次"
               dashed
             />
           )}
 
-          <p className="pt-1 text-sm font-medium text-[var(--dim)]">
-            GitHub 编译额度
-            <span className="ml-2 text-xs font-normal">
-              查于 {fmtDateTime(quota.github.checked_at)}
-            </span>
-          </p>
           {accounts.map((a) => {
             const locked = a.manual_status === "locked";
             const pct = a.used_pct ?? null;
+            const more = githubMoreText(a);
             if (locked) {
               return (
                 <QuotaRow
                   key={a.login}
-                  title={a.login}
+                  title={`GitHub · ${a.login}`}
                   badge={a.role || undefined}
                   right={<span className="text-[var(--dim)]">已锁定</span>}
                   bar={<QuotaBar pct={100} colorClass="bg-zinc-400 dark:bg-zinc-600" />}
-                  detail={githubAccountDetail(a)}
+                  primary={githubPrimaryText(a, now)}
+                  more={more || undefined}
                   dimmed
                 />
               );
@@ -543,7 +927,7 @@ function QuotaSection({ quota }: { quota: Dashboard["quota"] }) {
               return (
                 <QuotaRow
                   key={a.login}
-                  title={a.login}
+                  title={`GitHub · ${a.login}`}
                   badge={a.role || undefined}
                   right={
                     <span className="text-sm text-[var(--dim)]">
@@ -551,7 +935,8 @@ function QuotaSection({ quota }: { quota: Dashboard["quota"] }) {
                     </span>
                   }
                   bar={<QuotaBar pct={0} colorClass="bg-[var(--border)]" />}
-                  detail={githubAccountDetail(a)}
+                  primary={githubPrimaryText(a, now)}
+                  more={more || undefined}
                   dashed={a.status === "not_connected"}
                 />
               );
@@ -559,22 +944,21 @@ function QuotaSection({ quota }: { quota: Dashboard["quota"] }) {
             return (
               <QuotaRow
                 key={a.login}
-                title={a.login}
+                title={`GitHub · ${a.login}`}
                 badge={a.role || undefined}
                 right={
                   <span className={quotaTextColor(pct)}>
                     {fmtPct(pct)}
                     {a.estimate && (
                       <span className="ml-1 rounded-full bg-[var(--warn-bg)] px-1.5 py-0.5 text-xs font-medium text-[var(--warn)]">
-                        估算·非官方账单数
+                        估算
                       </span>
                     )}
                   </span>
                 }
                 bar={<QuotaBar pct={pct} colorClass={quotaBarColor(pct)} />}
-                detail={`${githubAccountDetail(a)}${
-                  isStaleQuota(a.checked_at, now) ? " · 已旧" : ""
-                }`}
+                primary={`${githubPrimaryText(a, now)}${isStaleQuota(a.checked_at, now) ? " · 数据已旧" : ""}`}
+                more={more || undefined}
               />
             );
           })}
@@ -583,14 +967,13 @@ function QuotaSection({ quota }: { quota: Dashboard["quota"] }) {
             type="button"
             onClick={() => setShowAddHelp((v) => !v)}
             aria-expanded={showAddHelp}
-            className="flex h-11 w-full items-center justify-center gap-1.5 rounded-[var(--radius)] border border-dashed border-[var(--border)] text-sm text-[var(--dim)]"
+            className="inline-flex items-center gap-1 text-sm text-[var(--dim)]"
           >
-            <Plus size={15} /> 加账号
+            <Plus size={14} /> 加 GitHub 账号
           </button>
           {showAddHelp && (
-            <p className="rounded-[var(--radius)] bg-[var(--surface)] p-4 text-sm leading-6 text-[var(--dim)]">
-              加第三个账号不用改页面：在聊天里跟小弟说一声，他会发一个填写链接，你按提示登录
-              GitHub、生成一串钥匙粘进去就行，填完这里自动多一行。两个账号都快用完时，小弟也会主动提醒你加。
+            <p className="rounded-[var(--radius)] bg-[var(--surface)] p-3 text-sm leading-6 text-[var(--dim)]">
+              在聊天里跟小弟说一声，他会发填写链接，你登录 GitHub 生成一串钥匙粘进去，这里自动多一行。两个账号都快用完时小弟也会提醒你加。
             </p>
           )}
         </div>
@@ -681,9 +1064,7 @@ interface HealthAlert {
   target: string;
 }
 
-// Services that should stay connected for THIS user; fill in after
-// inspecting their setup. Empty in the exported template.
-const EXPECTED_CONNECTED: string[] = [];
+const EXPECTED_CONNECTED = ["微信桥", "Canva 可画", "Facebook", "Instagram", "Threads", "GitHub"];
 
 function buildHealthAlerts(
   snapshot: Snapshot,
@@ -699,11 +1080,33 @@ function buildHealthAlerts(
   // >=95 means it is time to add another account.
   if (quota?.muse) {
     const pct = quota.muse.used_pct;
+    const invitePct = quota.muse.invite_reward_used_pct;
+    const inviteLeft =
+      quota.muse.invite_reward_remaining_tokens != null
+        ? `约 ${fmtTokens(quota.muse.invite_reward_remaining_tokens)} tokens`
+        : invitePct !== null
+          ? `还剩 ${fmtPct(Math.max(0, 100 - invitePct))}`
+          : null;
     if (pct >= 85) {
       alerts.push({
         level: pct >= 95 ? "red" : "yellow",
         title: `Muse ${quota.muse.plan_label}已用 ${fmtPct(pct)}`,
-        detail: `${quota.muse.reset_at ? `${fmtDateTime(quota.muse.reset_at)} 重置，` : ""}${pct >= 95 ? "省着用，大工程先攒批" : "注意节奏"}`,
+        detail:
+          pct >= 95
+            ? inviteLeft
+              ? `接下来扣邀请奖励额度（${inviteLeft}，不会过期），大工程先攒批，点开看额度卡`
+              : "省着用，大工程先攒批，点开看额度卡"
+            : "注意节奏，点开看额度卡",
+        target: "sec-quota",
+      });
+    }
+    // The invite pool never expires but only shrinks; warn on its own
+    // thresholds so it cannot silently run dry behind the weekly row.
+    if (invitePct !== null && invitePct >= 85) {
+      alerts.push({
+        level: invitePct >= 95 ? "red" : "yellow",
+        title: `Muse 邀请奖励额度已用 ${fmtPct(invitePct)}`,
+        detail: `这部分不会过期但用完就没了${inviteLeft ? `，还剩 ${inviteLeft}` : ""}，点开看额度卡`,
         target: "sec-quota",
       });
     }
@@ -717,14 +1120,14 @@ function buildHealthAlerts(
         alerts.push({
           level: pct >= 95 ? "red" : "yellow",
           title: `GitHub ${a.login} 编译额度已用 ${fmtPct(pct)}${a.estimate ? "（估算）" : ""}`,
-          detail: pct >= 95 ? "立即停编译或切账号" : "额度紧张，攒批编译",
+          detail: pct >= 95 ? "立即停编译或切账号，点开看额度卡" : "额度紧张，攒批编译，点开看额度卡",
           target: "sec-quota",
         });
       } else if (a.status === "error") {
         alerts.push({
           level: "yellow",
           title: `GitHub ${a.login} 额度查不到`,
-          detail: a.message || "查询出错，刷新后再看",
+          detail: `${a.message || "查询出错，点额度区刷新再查"}；下次${githubResetText(now)}`,
           target: "sec-quota",
         });
       }
@@ -739,7 +1142,7 @@ function buildHealthAlerts(
       alerts.push({
         level: "red",
         title: "GitHub 编译账号全都用不了了",
-        detail: "全部账号已锁定或额度≥95%，该加第三个账号了，在聊天里让小弟发令牌链接",
+        detail: "该加第三个账号了，在聊天里让小弟发令牌链接",
         target: "sec-quota",
       });
     }
@@ -878,150 +1281,134 @@ function buildHealthAlerts(
   return alerts.sort((a, b) => (a.level === b.level ? 0 : a.level === "red" ? -1 : 1));
 }
 
-function Overview({
+// Only what needs attention, at the top. Reds first; anything past the
+// first three folds away. No alerts = one slim green line, not a card.
+function AlertsCard({
+  alerts,
+  collectedAt,
+  onNavigate,
+}: {
+  alerts: HealthAlert[];
+  collectedAt: string;
+  onNavigate: (target: string) => void;
+}) {
+  const [showAll, setShowAll] = useState(false);
+  if (alerts.length === 0) {
+    return (
+      <p className="mt-4 flex items-center gap-1.5 rounded-[var(--radius)] bg-[var(--good-bg)] px-4 py-2.5 text-sm font-medium text-[var(--good)]">
+        <CircleCheck size={16} className="shrink-0" />
+        一切正常
+        <span className="truncate text-xs font-normal text-[var(--dim)]">
+          服务、任务、空间都查过 · {fmtDateTime(collectedAt)}
+        </span>
+      </p>
+    );
+  }
+  const hasRed = alerts.some((a) => a.level === "red");
+  const visible = showAll ? alerts : alerts.slice(0, 3);
+  return (
+    <div
+      className={`mt-4 rounded-[var(--radius)] px-4 py-3 ${
+        hasRed ? "bg-red-100 dark:bg-red-950/60" : "bg-[var(--warn-bg)]"
+      }`}
+    >
+      <p
+        className={`flex items-center gap-1.5 text-sm font-semibold ${
+          hasRed ? "text-red-700 dark:text-red-300" : "text-[var(--warn)]"
+        }`}
+      >
+        <TriangleAlert size={16} className="shrink-0" /> 有 {alerts.length} 件事要注意
+      </p>
+      <ul className="mt-1.5 space-y-1">
+        {visible.map((a) => (
+          <li key={`${a.title}-${a.detail}`}>
+            <button
+              type="button"
+              onClick={() => onNavigate(a.target)}
+              className="text-left text-sm leading-5"
+              style={{ minHeight: "1.25rem" }}
+            >
+              <span
+                aria-hidden
+                className={`mr-1.5 inline-block h-2 w-2 rounded-full align-middle ${
+                  a.level === "red" ? "bg-red-500" : "bg-amber-500"
+                }`}
+              />
+              <span className="font-medium">{a.title}</span>
+              <span className="text-[var(--dim)]"> — {a.detail}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      {alerts.length > 3 && (
+        <button
+          type="button"
+          aria-expanded={showAll}
+          onClick={() => setShowAll((v) => !v)}
+          className="mt-1 inline-flex items-center gap-0.5 text-sm font-medium text-[var(--accent)]"
+          style={{ minHeight: "1.5rem" }}
+        >
+          {showAll ? "收起" : `还有 ${alerts.length - 3} 件，展开看`}
+          <ChevronDown size={15} className={showAll ? "rotate-180" : ""} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+// One slim row of counts that jump to their tab — replaces the old grid
+// of big stat cards that repeated every section below.
+function SummaryStrip({
   snapshot,
-  capabilities,
-  status,
-  quota,
+  onNavigate,
 }: {
   snapshot: Snapshot;
-  capabilities: CapabilityItem[];
-  status: Dashboard["status"];
-  quota: Dashboard["quota"];
+  onNavigate: (target: string) => void;
 }) {
-  const activeProjects = snapshot.projects.filter((p) => p.status === "进行中").length;
+  const active = snapshot.projects.filter((p) => p.status === "进行中").length;
+  const waiting = snapshot.projects.filter((p) => p.status === "等待中").length;
   const enabledTasks = snapshot.tasks.filter((t) => t.enabled).length;
-  const externalCount = capabilities.filter((c) => c.origin === "GitHub外装").length;
-  const connected = snapshot.services.filter((s) => s.status === "connected").length;
-  const alerts = buildHealthAlerts(snapshot, capabilities, status, Date.now(), quota);
-  const hasRed = alerts.some((a) => a.level === "red");
-
-  const stats: Array<{ value: string; label: string; sub: string; target: string }> = [
+  const now = Date.now();
+  const spacesOk = snapshot.spaces.filter(
+    (sp) => spaceHealth(sp, now).level === "green",
+  ).length;
+  const items: Array<{ value: string; label: string; target: string }> = [
     {
-      value: String(activeProjects),
-      label: "进行中项目",
-      sub: `共 ${snapshot.projects.length} 个目标`,
+      value: waiting ? `${active}/${waiting}` : `${active}`,
+      label: waiting ? "进行中/等待" : "进行中项目",
       target: "sec-projects",
     },
+    { value: `${enabledTasks}`, label: "定时任务", target: "sec-tasks" },
     {
-      value: String(enabledTasks),
-      label: "定时任务",
-      sub: snapshot.tasks[0]?.nextRun
-        ? `下个 ${fmtDateTime(snapshot.tasks[0].nextRun)}`
-        : "暂无排期",
-      target: "sec-tasks",
-    },
-    {
-      value: String(capabilities.length),
-      label: "能力库",
-      sub: `${snapshot.skills.length} 个技能 · ${externalCount} 个外装`,
-      target: "sec-capabilities",
+      value: `${spacesOk}/${snapshot.spaces.length}`,
+      label: "空间正常",
+      target: "sec-spaces",
     },
     {
       value: fmtBytes(snapshot.workspaceTotalBytes),
       label: "工作区文件",
-      sub: `${snapshot.workspaceFileCount.toLocaleString("zh-CN")} 个文件`,
       target: "sec-dirs",
     },
-    {
-      value: String(connected),
-      label: "已连接服务",
-      sub: `共列 ${snapshot.services.length} 个`,
-      target: "sec-services",
-    },
   ];
-
   return (
-    <section id="sec-overview" className="mt-5 scroll-mt-16">
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-        {stats.map((s) => (
-          <button
-            key={s.label}
-            type="button"
-            onClick={() => scrollToId(s.target)}
-            aria-label={`查看${s.label}`}
-            className="flex h-[104px] flex-col rounded-[var(--radius)] bg-[var(--surface)] p-4 text-left"
-          >
-            <p className="mono truncate text-3xl font-semibold text-[var(--accent)]">{s.value}</p>
-            <p className="mt-1 text-sm font-medium">{s.label}</p>
-            <p className="line-clamp-2 text-xs leading-4 text-[var(--dim)]">{s.sub}</p>
-          </button>
-        ))}
+    <div className="mt-4 grid grid-cols-4 gap-2">
+      {items.map((item) => (
         <button
+          key={item.target}
           type="button"
-          onClick={() => scrollToId("sec-spaces")}
-          aria-label="查看我的空间健康情况"
-          className="flex h-[104px] flex-col rounded-[var(--radius)] bg-[var(--surface)] p-4 text-left"
+          onClick={() => onNavigate(item.target)}
+          aria-label={`查看${item.label}`}
+          className="rounded-[var(--radius)] bg-[var(--surface)] px-2 py-2.5 text-center"
         >
-          <p className="mono text-3xl font-semibold text-[var(--accent)]">
-            {snapshot.spaces.length}
-          </p>
-          <p className="mt-1 text-sm font-medium">我的空间</p>
-          <p className="line-clamp-2 text-xs leading-4 text-[var(--dim)]">
-            {snapshot.spaces.length === 0
-              ? "暂无"
-              : (() => {
-                  const hs = snapshot.spaces.map((sp) => spaceHealth(sp, Date.now()));
-                  const ok = hs.filter((h) => h.level === "green").length;
-                  const bad = hs.length - ok;
-                  return bad === 0
-                    ? "全部正常，点开看每个空间"
-                    : `${ok} 个正常 · ${bad} 个要注意，点开看`;
-                })()}
-          </p>
+          <span className="mono block truncate text-lg font-semibold text-[var(--accent)]">
+            {item.value}
+          </span>
+          <span className="mt-0.5 block truncate text-xs text-[var(--dim)]">
+            {item.label}
+          </span>
         </button>
-      </div>
-
-      {alerts.length === 0 ? (
-        <div className="mt-3 rounded-[var(--radius)] bg-[var(--good-bg)] p-4">
-          <p className="flex items-center gap-1.5 text-sm font-semibold text-[var(--good)]">
-            <CircleCheck size={16} /> 一切正常
-          </p>
-          <p className="mt-1 text-sm text-[var(--dim)]">
-            服务连接、定时任务、每个空间的数据新旧都查过了，没问题。检查于{" "}
-            <span className="mono">{fmtDateTime(snapshot.collectedAt)}</span>
-            （数据采集时刻）
-          </p>
-        </div>
-      ) : (
-        <div
-          className={`mt-3 rounded-[var(--radius)] p-4 ${
-            hasRed ? "bg-red-100 dark:bg-red-950/60" : "bg-[var(--warn-bg)]"
-          }`}
-        >
-          <p
-            className={`flex items-center gap-1.5 text-sm font-semibold ${
-              hasRed ? "text-red-700 dark:text-red-300" : "text-[var(--warn)]"
-            }`}
-          >
-            <TriangleAlert size={16} /> 有 {alerts.length} 件事要注意
-            <span className="text-xs font-normal text-[var(--dim)]">
-              检查于 {fmtDateTime(snapshot.collectedAt)}
-            </span>
-          </p>
-          <ul className="mt-2 space-y-1.5">
-            {alerts.map((a) => (
-              <li key={`${a.title}-${a.detail}`}>
-                <button
-                  type="button"
-                  onClick={() => scrollToId(a.target)}
-                  className="text-left text-sm"
-                >
-                  <span
-                    aria-hidden
-                    className={`mr-1.5 inline-block h-2 w-2 rounded-full align-middle ${
-                      a.level === "red" ? "bg-red-500" : "bg-amber-500"
-                    }`}
-                  />
-                  <span className="font-medium">{a.title}</span>
-                  <span className="text-[var(--dim)]"> — {a.detail}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-    </section>
+      ))}
+    </div>
   );
 }
 
@@ -1037,10 +1424,36 @@ const KIND_LABEL: Record<PinKind, string> = {
 function PinnedSection({
   data,
   onChanged,
+  onRefetch,
+  onNavigate,
 }: {
   data: Dashboard;
   onChanged: () => void;
+  onRefetch: () => Promise<void>;
+  onNavigate: (target: string) => void;
 }) {
+  const [pinnedRefresh, setPinnedRefresh] = useState<{
+    state: "idle" | "running" | "done" | "error";
+    at: string;
+    message: string;
+  }>({ state: "idle", at: "", message: "" });
+  const refreshPinned = async () => {
+    setPinnedRefresh({ state: "running", at: "", message: "" });
+    try {
+      await onRefetch();
+      setPinnedRefresh({
+        state: "done",
+        at: new Date().toISOString(),
+        message: "",
+      });
+    } catch (error) {
+      setPinnedRefresh({
+        state: "error",
+        at: "",
+        message: error instanceof Error ? error.message : "重新读取失败，再点一次",
+      });
+    }
+  };
   const [showForm, setShowForm] = useState(false);
   const [title, setTitle] = useState("");
   const [note, setNote] = useState("");
@@ -1086,11 +1499,31 @@ function PinnedSection({
   const empty = data.pins.length === 0 && data.customEntries.length === 0;
 
   return (
-    <Section id="sec-pinned" icon={<Pin size={18} />} title="我的置顶" aside="自己往里加" hint="常用的东西钉在这里，下次打开一眼找到。">
+    <Section
+      id="sec-pinned"
+      icon={<Pin size={18} />}
+      title="我的置顶"
+      aside={empty ? undefined : `${data.pins.length + data.customEntries.length} 条`}
+      refresh={{
+        ariaLabel: "刷新我的置顶（重新读取）",
+        running: pinnedRefresh.state === "running",
+        disabled: pinnedRefresh.state === "running",
+        statusText:
+          pinnedRefresh.state === "running"
+            ? "正在重新读取置顶…"
+            : pinnedRefresh.state === "done"
+              ? `已重新读取 ${fmtDateTime(pinnedRefresh.at)}`
+              : pinnedRefresh.state === "error"
+                ? pinnedRefresh.message
+                : "",
+        statusTone: pinnedRefresh.state === "error" ? "error" : "dim",
+        onClick: () => void refreshPinned(),
+      }}
+    >
       <div className="rounded-[var(--radius)] bg-[var(--surface)] p-4">
         {empty && (
           <p className="text-sm text-[var(--dim)]">
-            还没置顶。看到常用的项目、技能或目录，点它右边的图钉就能钉到这里；也可以自己加一条。
+            还没置顶。常用的项目、能力、目录点图钉就能钉到这里。
           </p>
         )}
         {data.pins.length > 0 && (
@@ -1102,7 +1535,7 @@ function PinnedSection({
                 </span>
                 <button
                   type="button"
-                  onClick={() => scrollToId(`item-${pin.kind}-${pin.refKey}`)}
+                  onClick={() => onNavigate(`item-${pin.kind}-${pin.refKey}`)}
                   className="min-w-0 flex-1 truncate text-left text-sm font-medium"
                 >
                   {pin.label}
@@ -1255,9 +1688,13 @@ const STATUS_STYLE: Record<Snapshot["projects"][number]["status"], string> = {
 function ProjectsSection({
   snapshot,
   pinProps,
+  refresh,
+  focusId,
 }: {
   snapshot: Snapshot;
   pinProps: PinPropsFn;
+  refresh: SectionRefreshProp;
+  focusId: string | null;
 }) {
   const order = { 进行中: 0, 等待中: 1, 已暂停: 2, 已完成: 3 } as const;
   const projects = [...snapshot.projects].sort(
@@ -1265,43 +1702,97 @@ function ProjectsSection({
       order[a.status] - order[b.status] ||
       Number(b.attention.trim() !== "") - Number(a.attention.trim() !== ""),
   );
+  const active = projects.filter((p) => p.status === "进行中" || p.status === "等待中");
+  const rest = projects.filter((p) => p.status === "已暂停" || p.status === "已完成");
+  const [showRest, setShowRest] = useState(false);
+  const [expanded, setExpanded] = useState<string | null>(null);
+  // Arriving from an alert/pin for a paused/done project opens the fold.
+  useEffect(() => {
+    if (focusId?.startsWith("item-project-")) {
+      const slug = focusId.slice("item-project-".length);
+      if (rest.some((p) => p.slug === slug)) setShowRest(true);
+      setExpanded(slug);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusId]);
+
+  const row = (p: Snapshot["projects"][number]) => {
+    const open = expanded === p.slug;
+    return (
+      <li key={p.slug} id={`item-project-${p.slug}`} className="scroll-mt-24 py-2.5">
+        <div className="flex items-start gap-1.5">
+          <div className="min-w-0 flex-1">
+            <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span className="text-sm font-semibold">{p.title}</span>
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-xs font-medium ${STATUS_STYLE[p.status]}`}
+              >
+                {p.status}
+              </span>
+            </p>
+            {p.attention.trim() && (
+              <p className="mt-0.5 flex items-start gap-1 text-sm leading-5 text-[var(--warn)]">
+                <TriangleAlert size={14} className="mt-1 shrink-0" />
+                <span>{p.attention}</span>
+              </p>
+            )}
+            {open && p.detail && (
+              <p className="mt-1 text-sm leading-5 text-[var(--dim)]">{p.detail}</p>
+            )}
+          </div>
+          {p.detail && (
+            <button
+              type="button"
+              aria-expanded={open}
+              aria-label={`${open ? "收起" : "展开"}${p.title}详情`}
+              onClick={() => setExpanded(open ? null : p.slug)}
+              className="shrink-0 rounded-full p-1.5 text-[var(--dim)]"
+            >
+              <ChevronDown size={17} className={open ? "rotate-180" : ""} />
+            </button>
+          )}
+          <PinButton {...pinProps("project", p.slug, p.title)} />
+        </div>
+      </li>
+    );
+  };
+
   return (
     <Section
       id="sec-projects"
       icon={<Target size={18} />}
       title="项目与目标"
-      hint="正在推进的事，黄字是等你拍板或要注意的。"
-      aside={`${snapshot.projects.length} 个`}
+      aside={`${active.length} 个在推进${rest.length ? ` · ${rest.length} 个暂停/完成` : ""}`}
+      refresh={refresh}
     >
-      <div className="space-y-2.5">
-        {projects.map((p) => (
-          <article
-            key={p.slug}
-            id={`item-project-${p.slug}`}
-            className="scroll-mt-16 rounded-[var(--radius)] bg-[var(--surface)] p-4"
-          >
-            <div className="flex items-start gap-2">
-              <h3 className="min-w-0 flex-1 text-base font-semibold">{p.title}</h3>
-              <span
-                className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${STATUS_STYLE[p.status]}`}
-              >
-                {p.status}
-              </span>
-              <PinButton {...pinProps("project", p.slug, p.title)} />
-            </div>
-            {p.attention.trim() && (
-              <p className="mt-1.5 flex items-start gap-1.5 text-sm text-[var(--warn)]">
-                <TriangleAlert size={15} className="mt-0.5 shrink-0" />
-                {p.attention}
-              </p>
+      <div className="rounded-[var(--radius)] bg-[var(--surface)] px-4 py-1">
+        {projects.length === 0 ? (
+          <p className="py-3 text-sm text-[var(--dim)]">暂无目标</p>
+        ) : (
+          <>
+            <ul className="divide-y divide-[var(--border)]">{active.map(row)}</ul>
+            {rest.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  aria-expanded={showRest}
+                  onClick={() => setShowRest((v) => !v)}
+                  className="flex w-full items-center gap-1 py-2 text-sm text-[var(--dim)]"
+                >
+                  已暂停 / 已完成 {rest.length} 个
+                  <ChevronDown
+                    size={15}
+                    className={`ml-auto ${showRest ? "rotate-180" : ""}`}
+                  />
+                </button>
+                {showRest && (
+                  <ul className="divide-y divide-[var(--border)] border-t border-[var(--border)] opacity-80">
+                    {rest.map(row)}
+                  </ul>
+                )}
+              </>
             )}
-            {p.detail && <p className="mt-1.5 text-sm text-[var(--dim)]">{p.detail}</p>}
-          </article>
-        ))}
-        {projects.length === 0 && (
-          <p className="rounded-[var(--radius)] bg-[var(--surface)] p-4 text-sm text-[var(--dim)]">
-            暂无目标
-          </p>
+          </>
         )}
       </div>
     </Section>
@@ -1311,65 +1802,83 @@ function ProjectsSection({
 function TasksSection({
   snapshot,
   pinProps,
+  refresh,
 }: {
   snapshot: Snapshot;
   pinProps: PinPropsFn;
+  refresh: SectionRefreshProp;
 }) {
+  const enabled = snapshot.tasks.filter((t) => t.enabled).length;
   return (
     <Section
       id="sec-tasks"
       icon={<AlarmClock size={18} />}
       title="定时任务"
-      hint="到点自动提醒或自动干活的安排，上次跑没跑成功写在每行下面。"
-      aside={`另有 ${snapshot.systemTaskCount} 个系统任务未列出`}
+      aside={`${enabled} 个开着 · 另有 ${snapshot.systemTaskCount} 个系统任务没列`}
+      refresh={refresh}
     >
-      <div className="rounded-[var(--radius)] bg-[var(--surface)] p-4">
+      <div className="rounded-[var(--radius)] bg-[var(--surface)] px-4 py-1">
         {snapshot.tasks.length === 0 ? (
-          <p className="text-sm text-[var(--dim)]">暂无你自己的提醒或定时任务</p>
+          <p className="py-3 text-sm text-[var(--dim)]">暂无你自己的提醒或定时任务</p>
         ) : (
           <ul className="divide-y divide-[var(--border)]">
-            {snapshot.tasks.map((t) => (
-              <li
-                key={t.id}
-                id={`item-task-${t.id}`}
-                className="flex scroll-mt-16 items-start gap-2 py-2.5"
-              >
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-medium">
-                    {t.title}
-                    {!t.enabled && <span className="ml-2 text-xs text-[var(--dim)]">已停用</span>}
-                  </p>
-                  <p className="mt-0.5 text-xs text-[var(--dim)]">
-                    {t.scheduleLabel}
-                    {t.nextRun && (
-                      <>
-                        {" · 下次 "}
-                        <span className="mono">{fmtDateTime(t.nextRun)}</span>
-                      </>
+            {snapshot.tasks.map((t) => {
+              const failed = t.lastRunStatus === "failed";
+              const unknown =
+                !failed &&
+                t.lastRunStatus !== "success" &&
+                t.lastRunStatus !== "never" &&
+                !(
+                  t.scheduleLabel.includes("一次性") &&
+                  t.nextRun &&
+                  new Date(t.nextRun).getTime() > Date.now()
+                );
+              return (
+                <li
+                  key={t.id}
+                  id={`item-task-${t.id}`}
+                  className="flex scroll-mt-24 items-start gap-1.5 py-2.5"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium">
+                      {t.title}
+                      {!t.enabled && (
+                        <span className="ml-2 text-xs text-[var(--dim)]">已停用</span>
+                      )}
+                      {failed && (
+                        <span className="ml-2 rounded-full bg-red-100 px-1.5 py-0.5 text-xs font-medium text-red-700 dark:bg-red-950 dark:text-red-300">
+                          上次失败
+                        </span>
+                      )}
+                    </p>
+                    <p className="mt-0.5 text-xs leading-5 text-[var(--dim)]">
+                      {t.scheduleLabel}
+                      {t.nextRun && (
+                        <>
+                          {" · 下次 "}
+                          <span className="mono">{fmtDateTime(t.nextRun)}</span>
+                        </>
+                      )}
+                      {t.lastRunStatus === "success" && t.lastRunAt
+                        ? ` · 上次成功 ${fmtDateTime(t.lastRunAt)}`
+                        : ""}
+                    </p>
+                    {failed && (
+                      <p className="mt-0.5 text-xs leading-5 text-red-600 dark:text-red-400">
+                        {t.lastRunAt ? `${fmtDateTime(t.lastRunAt)} 跑失败` : "上次跑失败"}
+                        {t.lastRunDetail ? ` — ${t.lastRunDetail}` : ""}
+                      </p>
                     )}
-                  </p>
-                  <p
-                    className={`mt-0.5 text-xs ${
-                      t.lastRunStatus === "failed"
-                        ? "font-medium text-red-600 dark:text-red-400"
-                        : "text-[var(--dim)]"
-                    }`}
-                  >
-                    {t.lastRunStatus === "success"
-                      ? `上次跑成功了${t.lastRunAt ? `（${fmtDateTime(t.lastRunAt)}）` : ""}`
-                      : t.lastRunStatus === "failed"
-                        ? `上次跑失败了${t.lastRunAt ? `（${fmtDateTime(t.lastRunAt)}）` : ""}${t.lastRunDetail ? ` — ${t.lastRunDetail}` : ""}`
-                        : t.lastRunStatus === "never" ||
-                            (t.scheduleLabel.includes("一次性") &&
-                              t.nextRun &&
-                              new Date(t.nextRun).getTime() > Date.now())
-                          ? "还没到时间，没跑过"
-                          : "上次跑没跑查不到，刷新后再看"}
-                  </p>
-                </div>
-                <PinButton {...pinProps("task", t.id, t.title)} />
-              </li>
-            ))}
+                    {unknown && (
+                      <p className="mt-0.5 text-xs text-[var(--warn)]">
+                        上次跑没跑查不到，点刷新再看
+                      </p>
+                    )}
+                  </div>
+                  <PinButton {...pinProps("task", t.id, t.title)} />
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>
@@ -1380,13 +1889,16 @@ function TasksSection({
 function SpacesSection({
   snapshot,
   pinProps,
+  refresh,
 }: {
   snapshot: Snapshot;
   pinProps: PinPropsFn;
+  refresh: SectionRefreshProp;
 }) {
   const now = Date.now();
   const healths = snapshot.spaces.map((sp) => spaceHealth(sp, now));
   const okCount = healths.filter((h) => h.level === "green").length;
+  const [expanded, setExpanded] = useState<string | null>(null);
   return (
     <Section
       id="sec-spaces"
@@ -1394,10 +1906,10 @@ function SpacesSection({
       title="我的空间"
       aside={
         snapshot.spaces.length
-          ? `${snapshot.spaces.length} 个 · ${okCount} 个正常`
+          ? `${okCount}/${snapshot.spaces.length} 正常`
           : undefined
       }
-      hint="绿灯是正常，黄灯是数据有点旧或还没查过，红灯是自动刷新失败了。"
+      refresh={refresh}
     >
       <div className="rounded-[var(--radius)] bg-[var(--surface)] px-4 py-1">
         {snapshot.spaces.length === 0 ? (
@@ -1406,32 +1918,51 @@ function SpacesSection({
           <ul className="divide-y divide-[var(--border)]">
             {snapshot.spaces.map((sp, i) => {
               const h = healths[i] ?? spaceHealth(sp, now);
+              const open = expanded === sp.slug;
+              // Healthy spaces need no detail on screen; anything else
+              // shows its reason right away.
+              const showDetail = h.level !== "green" || open;
               return (
                 <li
                   key={sp.slug}
                   id={`item-space-${sp.slug}`}
-                  className="flex min-h-[68px] scroll-mt-16 items-center gap-2.5 py-2.5"
+                  className="flex scroll-mt-24 items-start gap-2 py-2.5"
                 >
-                  <HealthDot level={h.level} />
+                  <span className="mt-1.5">
+                    <HealthDot level={h.level} />
+                  </span>
                   <div className="min-w-0 flex-1">
                     <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                       <span className="text-sm font-semibold">{sp.name}</span>
-                      <span
-                        className={`rounded-full px-1.5 py-0.5 text-xs font-medium ${
-                          h.level === "red"
-                            ? "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300"
-                            : h.level === "yellow"
-                              ? "bg-[var(--warn-bg)] text-[var(--warn)]"
-                              : "bg-[var(--good-bg)] text-[var(--good)]"
-                        }`}
-                      >
-                        {h.label}
-                      </span>
+                      {h.level !== "green" && (
+                        <span
+                          className={`rounded-full px-1.5 py-0.5 text-xs font-medium ${
+                            h.level === "red"
+                              ? "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300"
+                              : "bg-[var(--warn-bg)] text-[var(--warn)]"
+                          }`}
+                        >
+                          {h.label}
+                        </span>
+                      )}
                     </p>
-                    <p className="mt-0.5 line-clamp-2 text-xs leading-5 text-[var(--dim)]">
-                      {h.detail}
-                    </p>
+                    {showDetail && (
+                      <p className="mt-0.5 text-xs leading-5 text-[var(--dim)]">
+                        {h.detail}
+                      </p>
+                    )}
                   </div>
+                  {h.level === "green" && (
+                    <button
+                      type="button"
+                      aria-expanded={open}
+                      aria-label={`${open ? "收起" : "展开"}${sp.name}详情`}
+                      onClick={() => setExpanded(open ? null : sp.slug)}
+                      className="shrink-0 rounded-full p-1.5 text-[var(--dim)]"
+                    >
+                      <ChevronDown size={17} className={open ? "rotate-180" : ""} />
+                    </button>
+                  )}
                   <PinButton {...pinProps("space", sp.slug, sp.name)} />
                 </li>
               );
@@ -1539,6 +2070,7 @@ const SKILL_META: Record<string, [string, CapabilityCategory]> = {
 };
 
 const SERVICE_CATEGORY: Record<string, CapabilityCategory> = {
+  微信桥: "沟通与社交",
   "Canva 可画": "视频与媒体",
   Facebook: "沟通与社交",
   Instagram: "沟通与社交",
@@ -1548,7 +2080,9 @@ const SERVICE_CATEGORY: Record<string, CapabilityCategory> = {
   "Google 日历": "文档与办公",
 };
 
-const SPACE_CATEGORY: Record<string, CapabilityCategory> = {};
+const SPACE_CATEGORY: Record<string, CapabilityCategory> = {
+  "star-signal-xing-xun": "项目与运营",
+};
 
 interface CapabilityItem {
   refKey: string;
@@ -1776,12 +2310,6 @@ const STATUS_ORDER: Record<CapabilityStatus, number> = {
   待更新: 2,
   没用过: 3,
 };
-const STATUS_STYLE_CAP: Record<CapabilityStatus, string> = {
-  常用: "bg-[var(--good-bg)] text-[var(--good)]",
-  偶尔: "bg-[var(--surface-alt)] text-[var(--accent)]",
-  没用过: "bg-[var(--surface-alt)] text-[var(--dim)]",
-  待更新: "bg-[var(--warn-bg)] text-[var(--warn)]",
-};
 
 function EnableSwitch({
   enabled,
@@ -1839,12 +2367,23 @@ function CapabilitySection({
   showSystem,
   pinProps,
   onChanged,
+  onRefetch,
+  servicesRefresh,
+  focus,
 }: {
   capabilities: CapabilityItem[];
   showSystem: boolean;
   pinProps: PinPropsFn;
   onChanged: () => void;
+  onRefetch: () => Promise<void>;
+  servicesRefresh: SectionRefreshProp;
+  focus: { id: string; nonce: number } | null;
 }) {
+  const [capRefresh, setCapRefresh] = useState<{
+    state: "idle" | "done" | "error";
+    at: string;
+    message: string;
+  }>({ state: "idle", at: "", message: "" });
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<CapabilityCategory | "全部">("全部");
   const [origin, setOrigin] = useState<CapabilityOrigin | "全部">("全部");
@@ -1853,6 +2392,9 @@ function CapabilitySection({
   const [toggleError, setToggleError] = useState("");
   const [checkMessage, setCheckMessage] = useState("");
   const [staleOnly, setStaleOnly] = useState(false);
+  const [showFilters, setShowFilters] = useState(false);
+  const [openCats, setOpenCats] = useState<Set<string>>(new Set());
+  const [openItem, setOpenItem] = useState<string | null>(null);
 
   const toggleItem = useMutation({
     mutationFn: (args: { refKey: string; disabled: boolean }) =>
@@ -1884,9 +2426,14 @@ function CapabilitySection({
     onSettled: onChanged,
   });
   const checkAll = useMutation({
-    mutationFn: () => api.checkAllCapabilityUpdates({}),
+    mutationFn: async () => {
+      const result = await api.checkAllCapabilityUpdates({});
+      await onRefetch();
+      return result;
+    },
     onSuccess: (result) => {
       setToggleError("");
+      setCapRefresh({ state: "done", at: new Date().toISOString(), message: "" });
       setCheckMessage(
         `查了 ${result.checked} 个外装：${
           result.updateAvailable.length > 0
@@ -1895,27 +2442,39 @@ function CapabilitySection({
         }${result.failed.length > 0 ? `；${result.failed.join("、")} 无法检查` : ""}。只提示，不会自动更新。`,
       );
     },
-    onError: (error) => setToggleError(error.message),
+    onError: (error) => {
+      setToggleError(error.message);
+      setCapRefresh({ state: "error", at: "", message: error.message });
+    },
     onSettled: onChanged,
   });
-  const checkableCount = capabilities.filter(
-    (c) => c.origin === "GitHub外装" && c.sourceUrl,
-  ).length;
 
-  // System-built-in items (57) are hidden by default; the choice is
-  // persisted server-side. Counts and search follow the visible scope.
+  // System-built-in items are hidden by default (persisted server-side).
   const systemCount = capabilities.filter((c) => c.origin === "系统自带").length;
   const visible = useMemo(
     () => (showSystem ? capabilities : capabilities.filter((c) => c.origin !== "系统自带")),
     [capabilities, showSystem],
   );
 
+  // Arriving from a pin: clear filters, open that item's category.
+  useEffect(() => {
+    if (!focus) return;
+    const item = capabilities.find((c) => capabilityDomId(c) === focus.id);
+    if (!item) return;
+    setQuery("");
+    setCategory("全部");
+    setOrigin("全部");
+    setStaleOnly(false);
+    if (item.origin === "系统自带" && !showSystem) toggleShowSystem.mutate(true);
+    setOpenCats((prev) => new Set(prev).add(item.category));
+    setOpenItem(item.refKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return visible
-      .filter(
-        (c) => !staleOnly || c.staleDays !== null || c.useCount === 0,
-      )
+      .filter((c) => !staleOnly || c.staleDays !== null || c.useCount === 0)
       .filter((c) => category === "全部" || c.category === category)
       .filter((c) => origin === "全部" || c.origin === origin)
       .filter(
@@ -1936,19 +2495,17 @@ function CapabilitySection({
       );
   }, [visible, query, category, origin, staleOnly]);
 
-  const countBy = (
-    source: CapabilityItem[],
-    pick: (c: CapabilityItem) => string,
-  ) => {
-    const map = new Map<string, number>();
-    for (const c of source) map.set(pick(c), (map.get(pick(c)) ?? 0) + 1);
-    return map;
-  };
-  // Category counts follow the visible scope; origin counts keep the
-  // system total visible on its chip so the hidden amount is clear.
-  const categoryCounts = countBy(visible, (c) => c.category);
-  const originCounts = countBy(capabilities, (c) => c.origin);
-  const externalCount = originCounts.get("GitHub外装") ?? 0;
+  const filtering =
+    query.trim() !== "" || category !== "全部" || origin !== "全部" || staleOnly;
+  const categoryCounts = new Map<string, number>();
+  for (const c of visible) categoryCounts.set(c.category, (categoryCounts.get(c.category) ?? 0) + 1);
+  const originCounts = new Map<string, number>();
+  for (const c of capabilities) originCounts.set(c.origin, (originCounts.get(c.origin) ?? 0) + 1);
+
+  const usedCount = visible.filter((c) => c.useCount > 0).length;
+  const staleCount = visible.filter((c) => c.staleDays !== null && !c.disabled).length;
+  const noRecordCount = visible.filter((c) => c.useCount === 0).length;
+  const updateCount = visible.filter((c) => c.updateStatus === "update_available").length;
 
   const chipClass = (active: boolean) =>
     `rounded-full px-2.5 py-1 text-xs font-medium ${
@@ -1962,45 +2519,137 @@ function CapabilitySection({
       id="sec-capabilities"
       icon={<Blocks size={18} />}
       title="能力库"
-      hint="小弟会用的本事和工具都在这，用过几次、多久没用写在每行。"
       aside={
         showSystem
-          ? `共 ${capabilities.length} 项 · GitHub 外装 ${externalCount} 项`
-          : `显示 ${visible.length} 项 · 已隐藏 ${systemCount} 项系统自带`
+          ? `共 ${capabilities.length} 项`
+          : `${visible.length} 项 · ${systemCount} 项系统自带已隐藏`
       }
+      refresh={{
+        ariaLabel: "刷新能力库（重读使用记录并检查外装更新）",
+        running: checkAll.isPending,
+        disabled: checkAll.isPending,
+        statusText: checkAll.isPending
+          ? "正在重读使用记录并检查外装更新…"
+          : capRefresh.state === "done"
+            ? `已更新 ${fmtDateTime(capRefresh.at)}`
+            : capRefresh.state === "error"
+              ? `刷新没成功：${capRefresh.message}，先看原来的记录`
+              : "",
+        statusTone: capRefresh.state === "error" ? "error" : "dim",
+        onClick: () => checkAll.mutate(),
+      }}
     >
-      <div className="mb-2.5 flex items-center gap-2 rounded-[var(--radius)] bg-[var(--surface)] px-4 py-2.5">
-        <div className="min-w-0 flex-1">
-          <p className="text-sm font-medium">显示系统自带</p>
-          <p className="text-xs text-[var(--dim)]">
-            {showSystem
-              ? `正在显示全部 ${capabilities.length} 项，含 ${systemCount} 项系统自带`
-              : `已隐藏 ${systemCount} 项系统自带，只看自定义、外装、已连接服务和空间`}
-          </p>
-        </div>
-        <EnableSwitch
-          enabled={showSystem}
-          label={showSystem ? "隐藏系统自带" : "显示系统自带"}
-          onToggle={() => {
-            if (showSystem && origin === "系统自带") setOrigin("全部");
-            toggleShowSystem.mutate(!showSystem);
+      <p className="mb-2 text-xs leading-5 text-[var(--dim)]">
+        用过 {usedCount} 项
+        {staleCount > 0 && <span className="font-medium text-[var(--warn)]"> · {staleCount} 项超过 90 天没用</span>}
+        {updateCount > 0 && <span className="font-medium text-[var(--warn)]"> · {updateCount} 项有新版本</span>}
+        {" · "}点分类展开看每一项，开关是停用。
+      </p>
+
+      <div className="flex items-center gap-2">
+        <label className="flex min-w-0 flex-1 items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-1">
+          <Search size={16} className="shrink-0 text-[var(--dim)]" />
+          <input
+            aria-label="搜索能力库"
+            placeholder="搜能力，比如：视频、微信、购物"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            className="w-full bg-transparent text-sm outline-none"
+          />
+        </label>
+        <button
+          type="button"
+          aria-expanded={showFilters}
+          onClick={() => setShowFilters((v) => !v)}
+          className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-3 text-sm ${
+            filtering
+              ? "border-transparent bg-[var(--accent)] font-medium text-[var(--on-accent)]"
+              : "border-[var(--border)] bg-[var(--surface)] text-[var(--dim)]"
+          }`}
+        >
+          <SlidersHorizontal size={14} /> 筛选
+        </button>
+        <button
+          type="button"
+          aria-expanded={showAdd}
+          onClick={() => {
+            setShowAdd((v) => !v);
+            setEditingKey(null);
           }}
-        />
+          className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 text-sm text-[var(--accent)]"
+        >
+          <Plus size={14} /> 登记
+        </button>
       </div>
-      {(() => {
-        const used = visible.filter((c) => c.useCount > 0);
-        const stale = visible.filter((c) => c.staleDays !== null && !c.disabled);
-        const noRecord = visible.filter((c) => c.useCount === 0);
-        return (
-          <div className="mb-2.5 flex min-h-[64px] flex-wrap items-center gap-x-4 gap-y-1 rounded-[var(--radius)] bg-[var(--surface)] px-4 py-2.5 text-sm">
-            <span>
-              用过 <strong className="mono">{used.length}</strong> 项
-            </span>
-            <span className={stale.length ? "font-medium text-[var(--warn)]" : ""}>
-              超过 90 天没用 <strong className="mono">{stale.length}</strong> 项
-            </span>
+
+      {showFilters && (
+        <div className="mt-2 space-y-3 rounded-[var(--radius)] bg-[var(--surface)] p-3.5">
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="按用途分类筛选">
+            <button
+              type="button"
+              aria-pressed={category === "全部"}
+              onClick={() => setCategory("全部")}
+              className={chipClass(category === "全部")}
+            >
+              全部 {visible.length}
+            </button>
+            {CAPABILITY_CATEGORIES.map((c) => (
+              <button
+                key={c}
+                type="button"
+                aria-pressed={category === c}
+                onClick={() => setCategory(category === c ? "全部" : c)}
+                className={chipClass(category === c)}
+              >
+                {c} {categoryCounts.get(c) ?? 0}
+              </button>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="按来历筛选">
+            <button
+              type="button"
+              aria-pressed={origin === "全部"}
+              onClick={() => setOrigin("全部")}
+              className={chipClass(origin === "全部")}
+            >
+              全部来历
+            </button>
+            {CAPABILITY_ORIGINS.map((o) => (
+              <button
+                key={o}
+                type="button"
+                aria-pressed={origin === o}
+                onClick={() => {
+                  if (o === "系统自带" && origin !== o && !showSystem) {
+                    toggleShowSystem.mutate(true);
+                  }
+                  setOrigin(origin === o ? "全部" : o);
+                }}
+                className={chipClass(origin === o)}
+              >
+                {o} {originCounts.get(o) ?? 0}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-2">
+            <p className="min-w-0 flex-1 text-sm">
+              显示系统自带
+              <span className="block text-xs text-[var(--dim)]">
+                {showSystem ? `含 ${systemCount} 项系统自带` : `已隐藏 ${systemCount} 项，只看自定义、外装、服务和空间`}
+              </span>
+            </p>
+            <EnableSwitch
+              enabled={showSystem}
+              label={showSystem ? "隐藏系统自带" : "显示系统自带"}
+              onToggle={() => {
+                if (showSystem && origin === "系统自带") setOrigin("全部");
+                toggleShowSystem.mutate(!showSystem);
+              }}
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-sm">
             <span className="text-[var(--dim)]">
-              还没有使用记录 <strong className="mono">{noRecord.length}</strong> 项
+              还没有使用记录 {noRecordCount} 项（没记录不等于没用过）
             </span>
             <button
               type="button"
@@ -2014,111 +2663,51 @@ function CapabilitySection({
             >
               {staleOnly ? "看全部" : "只看久未用/没记录"}
             </button>
-            <span className="w-full text-xs text-[var(--dim)]">
-              没记录不等于没用过——小弟用的时候会记一笔，记上了这里就准了。久未用的可以考虑停用，别让能力库越堆越多。
-            </span>
           </div>
-        );
-      })()}
-      <details className="mb-2.5 rounded-[var(--radius)] bg-[var(--surface)] px-4 py-2.5">
-        <summary className="cursor-pointer text-sm font-medium">
-          开关和状态怎么算？点开看
-        </summary>
-        <p className="mt-1.5 text-xs leading-5 text-[var(--dim)]">
-          每项和每整类都能用开关停用。系统自带的开关是「软开关」：小弟不再主动用它，你开口要用到时会先提醒你已停用，它本身卸载不了。自定义技能和外装工具关掉后，卡片会标「待小弟真正移走/停服务」，小弟在聊天里执行完会回写。已连接服务真正断开要去设置里操作。状态有真实使用记录时按记录算（用过几次、最近哪天），没记录时标「估算」。外装工具可以检查有没有新版本，只提示，绝不自动更新。
-        </p>
-      </details>
+          <div className="flex items-center gap-2">
+            <p className="min-w-0 flex-1 text-sm">
+              已连接服务
+              <span className="block text-xs text-[var(--dim)]">
+                微信桥、Canva、GitHub 这些就在下面列表里，绿点是连着
+              </span>
+            </p>
+            <button
+              type="button"
+              aria-label={servicesRefresh.ariaLabel}
+              onClick={servicesRefresh.onClick}
+              disabled={servicesRefresh.disabled}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border)] px-2.5 text-xs text-[var(--accent)] disabled:opacity-50"
+            >
+              <RefreshCw size={13} className={servicesRefresh.running ? "animate-spin" : ""} />
+              {servicesRefresh.running ? "刷新中" : "刷新连接"}
+            </button>
+          </div>
+          {servicesRefresh.statusText && (
+            <p role="status" className="text-xs text-[var(--dim)]">
+              {servicesRefresh.statusText}
+            </p>
+          )}
+          <details>
+            <summary className="cursor-pointer text-sm font-medium">
+              开关和状态怎么算？
+            </summary>
+            <p className="mt-1.5 text-xs leading-5 text-[var(--dim)]">
+              每项和每整类都能用开关停用。系统自带是软开关：小弟不再主动用它，你开口要用到时会先提醒，本身卸载不了。自定义技能和外装关掉后标「待真正移走/停服务」，小弟在聊天里执行完回写。已连接服务真正断开要去设置里操作。状态有真实使用记录时按记录算，没记录标「估算」。外装只提示新版本，绝不自动更新。
+            </p>
+          </details>
+        </div>
+      )}
+
       {toggleError && (
-        <p role="alert" className="mb-2.5 text-sm text-red-500">
+        <p role="alert" className="mt-2 text-sm text-red-500">
           没保存成功：{toggleError}
         </p>
       )}
       {checkMessage && (
-        <p role="status" className="mb-2.5 rounded-[var(--radius)] bg-[var(--surface)] px-4 py-2.5 text-sm">
+        <p role="status" className="mt-2 rounded-[var(--radius)] bg-[var(--surface)] px-4 py-2.5 text-sm">
           {checkMessage}
         </p>
       )}
-      <label className="mb-2.5 flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-1">
-        <Search size={16} className="shrink-0 text-[var(--dim)]" />
-        <input
-          aria-label="搜索能力库"
-          placeholder="搜能力，比如：视频、微信、购物"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          className="w-full bg-transparent text-sm outline-none"
-        />
-      </label>
-      <div className="flex flex-wrap gap-1.5" role="group" aria-label="按用途分类筛选">
-        <button
-          type="button"
-          aria-pressed={category === "全部"}
-          onClick={() => setCategory("全部")}
-          className={chipClass(category === "全部")}
-        >
-          全部 {visible.length}
-        </button>
-        {CAPABILITY_CATEGORIES.map((c) => (
-          <button
-            key={c}
-            type="button"
-            aria-pressed={category === c}
-            onClick={() => setCategory(category === c ? "全部" : c)}
-            className={chipClass(category === c)}
-          >
-            {c} {categoryCounts.get(c) ?? 0}
-          </button>
-        ))}
-      </div>
-      <div className="mt-1.5 flex flex-wrap gap-1.5" role="group" aria-label="按来历筛选">
-        <button
-          type="button"
-          aria-pressed={origin === "全部"}
-          onClick={() => setOrigin("全部")}
-          className={chipClass(origin === "全部")}
-        >
-          全部来历
-        </button>
-        {CAPABILITY_ORIGINS.map((o) => (
-          <button
-            key={o}
-            type="button"
-            aria-pressed={origin === o}
-            onClick={() => {
-              if (o === "系统自带" && origin !== o && !showSystem) {
-                toggleShowSystem.mutate(true);
-              }
-              setOrigin(origin === o ? "全部" : o);
-            }}
-            className={chipClass(origin === o)}
-          >
-            {o} {originCounts.get(o) ?? 0}
-          </button>
-        ))}
-      </div>
-
-      <div className="mt-3 flex flex-wrap gap-2">
-        <button
-          type="button"
-          onClick={() => {
-            setShowAdd((v) => !v);
-            setEditingKey(null);
-          }}
-          className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-1.5 text-sm text-[var(--accent)]"
-        >
-          <Plus size={15} /> 登记新能力
-        </button>
-        {checkableCount > 0 && (
-          <button
-            type="button"
-            onClick={() => checkAll.mutate()}
-            disabled={checkAll.isPending}
-            className="inline-flex items-center gap-1 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-1.5 text-sm text-[var(--accent)] disabled:opacity-50"
-          >
-            <RefreshCw size={15} className={checkAll.isPending ? "animate-spin" : ""} />
-            {checkAll.isPending ? "检查中…" : `检查全部外装更新（${checkableCount}）`}
-          </button>
-        )}
-      </div>
       {showAdd && (
         <CapabilityForm
           initial={null}
@@ -2131,7 +2720,7 @@ function CapabilitySection({
         <div className="mt-3 rounded-[var(--radius)] bg-[var(--surface)] p-4 text-sm text-[var(--dim)]">
           <p>
             这个筛选下没有能力。
-            {!showSystem && `（另有 ${systemCount} 项系统自带已隐藏，不在搜索范围内）`}
+            {!showSystem && `（另有 ${systemCount} 项系统自带已隐藏）`}
           </p>
           <div className="mt-2 flex flex-wrap gap-3">
             <button
@@ -2163,145 +2752,175 @@ function CapabilitySection({
         ).map((c) => {
           const group = filtered.filter((i) => i.category === c);
           if (group.length === 0) return null;
+          const catDisabled = group[0]?.categoryDisabled ?? false;
+          const open = filtering || openCats.has(c);
+          const warnCount = group.filter(
+            (i) =>
+              i.updateStatus === "update_available" ||
+              (i.staleDays !== null && !i.disabled) ||
+              (i.disabled && !i.disableExecutedAt && i.origin !== "系统自带"),
+          ).length;
           return (
-            <div key={c} className="mt-4">
-              <div className="mb-1.5 flex items-center gap-2">
-                <h3 className="text-sm font-semibold">
-                  {c}
-                  <span className="ml-2 text-xs font-normal text-[var(--dim)]">
-                    {group.length} 项
-                    {group[0]?.categoryDisabled ? " · 整类已停用" : ""}
-                  </span>
-                </h3>
-                <span className="ml-auto text-xs text-[var(--dim)]">整类</span>
-                <EnableSwitch
-                  enabled={!group[0]?.categoryDisabled}
-                  label={
-                    group[0]?.categoryDisabled
-                      ? `启用整类${c}`
-                      : `停用整类${c}`
-                  }
-                  onToggle={() =>
-                    toggleCategory.mutate({
-                      category: c,
-                      disabled: !group[0]?.categoryDisabled,
+            <div key={c} className="mt-3 rounded-[var(--radius)] bg-[var(--surface)] px-4">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  aria-expanded={open}
+                  aria-label={`${open ? "收起" : "展开"}${c}`}
+                  onClick={() =>
+                    setOpenCats((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(c)) next.delete(c);
+                      else next.add(c);
+                      return next;
                     })
+                  }
+                  className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                >
+                  <span className="text-sm font-semibold">{c}</span>
+                  <span className="truncate text-xs text-[var(--dim)]">
+                    {group.length} 项
+                    {catDisabled ? " · 整类已停用" : ""}
+                    {warnCount > 0 ? ` · ${warnCount} 项要注意` : ""}
+                  </span>
+                  <ChevronDown
+                    size={16}
+                    className={`ml-auto shrink-0 text-[var(--dim)] ${open ? "rotate-180" : ""}`}
+                  />
+                </button>
+                <span className="shrink-0 text-xs text-[var(--dim)]">整类</span>
+                <EnableSwitch
+                  enabled={!catDisabled}
+                  label={catDisabled ? `启用整类${c}` : `停用整类${c}`}
+                  onToggle={() =>
+                    toggleCategory.mutate({ category: c, disabled: !catDisabled })
                   }
                 />
               </div>
-              <div className="rounded-[var(--radius)] bg-[var(--surface)] px-4 py-1">
-                <ul className="divide-y divide-[var(--border)]">
-                  {group.map((item) => (
-                    <li
-                      key={item.refKey}
-                      id={
-                        item.pin?.kind === "skill"
-                          ? `item-skill-${item.pin.refKey}`
-                          : `item-cap-${item.refKey}`
-                      }
-                      className="scroll-mt-16 py-2.5"
-                    >
-                      <div className="flex items-start gap-1.5">
-                        <div
-                          className={`min-w-0 flex-1 ${
-                            item.disabled || item.categoryDisabled
-                              ? "opacity-50"
-                              : item.status === "没用过"
-                                ? "opacity-60"
-                                : ""
-                          }`}
-                        >
-                          <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                            <span className="text-sm font-semibold">{item.name}</span>
-                            {item.subName && (
-                              <span className="mono text-xs text-[var(--dim)]">
-                                {item.subName}
+              {open && (
+                <ul className="divide-y divide-[var(--border)] border-t border-[var(--border)]">
+                  {group.map((item) => {
+                    const itemOpen = openItem === item.refKey;
+                    const usageBadge =
+                      item.updateStatus === "update_available" ? (
+                        <span className="rounded-full bg-[var(--warn-bg)] px-1.5 py-0.5 text-xs font-semibold text-[var(--warn)]">
+                          可更新
+                        </span>
+                      ) : item.staleDays !== null && !item.disabled ? (
+                        <span className="rounded-full bg-[var(--warn-bg)] px-1.5 py-0.5 text-xs font-medium text-[var(--warn)]">
+                          {item.staleDays} 天没用了
+                        </span>
+                      ) : item.useCount > 0 ? (
+                        <span className="rounded-full bg-[var(--good-bg)] px-1.5 py-0.5 text-xs font-medium text-[var(--good)]">
+                          用过 {item.useCount} 次
+                        </span>
+                      ) : null;
+                    return (
+                      <li
+                        key={item.refKey}
+                        id={capabilityDomId(item)}
+                        className="scroll-mt-24 py-2.5"
+                      >
+                        <div className="flex items-start gap-1.5">
+                          <button
+                            type="button"
+                            aria-expanded={itemOpen}
+                            aria-label={`${itemOpen ? "收起" : "展开"}${item.name}详情`}
+                            onClick={() => setOpenItem(itemOpen ? null : item.refKey)}
+                            className={`min-w-0 flex-1 text-left ${
+                              item.disabled || item.categoryDisabled
+                                ? "opacity-50"
+                                : item.status === "没用过" && item.useCount === 0
+                                  ? "opacity-70"
+                                  : ""
+                            }`}
+                            style={{ minHeight: "1.5rem" }}
+                          >
+                            <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                              {item.connection && (
+                                <span
+                                  aria-hidden
+                                  className="h-2 w-2 shrink-0 rounded-full"
+                                  style={{
+                                    backgroundColor:
+                                      item.connection === "connected"
+                                        ? "var(--good)"
+                                        : item.connection === "unknown"
+                                          ? "var(--warn)"
+                                          : "var(--dim)",
+                                    opacity: item.connection === "not_connected" ? 0.45 : 1,
+                                  }}
+                                />
+                              )}
+                              <span className="text-sm font-semibold">{item.name}</span>
+                              <span className="rounded bg-[var(--surface-alt)] px-1.5 py-0.5 text-xs text-[var(--dim)]">
+                                {item.origin}
                               </span>
-                            )}
-                            <span
-                              className={`rounded px-1.5 py-0.5 text-xs ${
-                                item.origin === "系统自带"
-                                  ? "bg-[var(--surface-alt)] text-[var(--dim)]"
-                                  : "bg-[var(--surface-alt)] font-medium text-[var(--accent)]"
-                              }`}
-                            >
-                              {item.origin}
-                            </span>
-                            <span
-                              className={`rounded-full px-1.5 py-0.5 text-xs font-medium ${STATUS_STYLE_CAP[item.status]}`}
-                            >
-                              {item.status}
-                              {item.statusEstimated ? " · 估算" : ""}
-                            </span>
-                            {item.updateStatus === "update_available" && (
-                              <span className="rounded-full bg-[var(--warn-bg)] px-1.5 py-0.5 text-xs font-semibold text-[var(--warn)]">
-                                可更新 · 最新 {fmtDay(item.latestUpstreamAt)}
-                              </span>
-                            )}
-                            {item.staleDays !== null && !item.disabled && (
-                              <span className="rounded-full bg-[var(--warn-bg)] px-1.5 py-0.5 text-xs font-medium text-[var(--warn)]">
-                                {item.staleDays} 天没用了
-                              </span>
-                            )}
-                            {item.useCount === 0 && item.staleDays === null && (
-                              <span className="rounded-full border border-[var(--border)] px-1.5 py-0.5 text-xs text-[var(--dim)]">
-                                还没有使用记录
-                              </span>
-                            )}
-                            {item.useCount > 0 && item.staleDays === null && (
-                              <span className="rounded-full bg-[var(--good-bg)] px-1.5 py-0.5 text-xs font-medium text-[var(--good)]">
-                                用过 {item.useCount} 次
-                              </span>
-                            )}
-                            {item.connection && (
-                              <span className="text-xs text-[var(--dim)]">
-                                {item.connection === "connected"
-                                  ? "● 已连接"
-                                  : item.connection === "unknown"
-                                    ? "◐ 状态未知"
-                                    : "○ 未连接"}
-                              </span>
-                            )}
-                            {(item.disabled || item.categoryDisabled) && (
-                              <span className="rounded-full bg-red-100 px-1.5 py-0.5 text-xs font-medium text-red-700 dark:bg-red-950 dark:text-red-300">
-                                {item.disabled ? "已停用" : "已停用 · 整类"}
-                              </span>
-                            )}
-                          </p>
-                          {item.description && (
-                            <p className="mt-0.5 line-clamp-2 text-xs leading-5 text-[var(--dim)]">
-                              {item.description}
-                            </p>
-                          )}
-                          {(item.installedAt || item.version || item.sourceUrl) && (
-                            <p className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-[var(--dim)]">
-                              {item.installedAt && (
-                                <span>
-                                  {item.origin === "已连接服务" ? "连接" : "安装"}{" "}
-                                  <span className="mono">{item.installedAt}</span>
+                              {usageBadge}
+                              {(item.disabled || item.categoryDisabled) && (
+                                <span className="rounded-full bg-red-100 px-1.5 py-0.5 text-xs font-medium text-red-700 dark:bg-red-950 dark:text-red-300">
+                                  {item.disabled ? "已停用" : "整类停用"}
                                 </span>
                               )}
-                              {item.version && <span className="mono">{item.version}</span>}
-                              {item.sourceUrl && (
-                                <a
-                                  href={item.sourceUrl}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="inline-flex items-center gap-0.5 font-medium text-[var(--accent)]"
-                                >
-                                  来源 <ExternalLink size={12} />
-                                </a>
-                              )}
-                            </p>
-                          )}
-                          <p className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-[var(--dim)]">
-                            <span>
-                              {item.useCount > 0
-                                ? `最近一次用是 ${fmtDay(item.lastUsedAt)}，一共用过 ${item.useCount} 次`
-                                : "还没有使用记录，用一次就会记上"}
+                              <ChevronDown
+                                size={15}
+                                className={`ml-auto shrink-0 text-[var(--dim)] ${itemOpen ? "rotate-180" : ""}`}
+                              />
                             </span>
+                            {item.description && !itemOpen && (
+                              <span className="mt-0.5 line-clamp-1 block text-xs leading-5 text-[var(--dim)]">
+                                {item.description}
+                              </span>
+                            )}
+                          </button>
+                          <EnableSwitch
+                            enabled={!item.disabled}
+                            label={item.disabled ? `启用${item.name}` : `停用${item.name}`}
+                            onToggle={() =>
+                              toggleItem.mutate({
+                                refKey: item.registryRefKey ?? item.refKey,
+                                disabled: !item.disabled,
+                              })
+                            }
+                          />
+                        </div>
+                        {itemOpen && (
+                          <div className="mt-1.5 space-y-1 text-xs leading-5 text-[var(--dim)]">
+                            {item.description && <p>{item.description}</p>}
+                            <p>
+                              状态 {item.status}
+                              {item.statusEstimated ? "（估算，还没使用记录）" : ""}
+                              {item.useCount > 0
+                                ? ` · 最近一次用 ${fmtDay(item.lastUsedAt)}，共 ${item.useCount} 次`
+                                : " · 还没有使用记录"}
+                              {item.connection
+                                ? ` · ${item.connection === "connected" ? "已连接" : item.connection === "unknown" ? "连接状态未知" : "未连接"}`
+                                : ""}
+                              {item.subName ? ` · ${item.subName}` : ""}
+                            </p>
+                            {(item.installedAt || item.version || item.sourceUrl) && (
+                              <p className="flex flex-wrap items-center gap-x-2.5">
+                                {item.installedAt && (
+                                  <span>
+                                    {item.origin === "已连接服务" ? "连接" : "安装"}{" "}
+                                    <span className="mono">{item.installedAt}</span>
+                                  </span>
+                                )}
+                                {item.version && <span className="mono">{item.version}</span>}
+                                {item.sourceUrl && (
+                                  <a
+                                    href={item.sourceUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="inline-flex items-center gap-0.5 font-medium text-[var(--accent)]"
+                                  >
+                                    来源 <ExternalLink size={12} />
+                                  </a>
+                                )}
+                              </p>
+                            )}
                             {item.origin === "GitHub外装" && item.sourceUrl && (
-                              <>
+                              <p className="flex flex-wrap items-center gap-x-2.5">
                                 <span>
                                   {item.updateStatus === "update_available"
                                     ? `有新版本（最新提交 ${fmtDay(item.latestUpstreamAt)}）`
@@ -2328,67 +2947,55 @@ function CapabilitySection({
                                 >
                                   检查更新
                                 </button>
-                              </>
+                              </p>
                             )}
-                          </p>
-                          {item.note && (
-                            <p className="mt-0.5 line-clamp-2 text-xs leading-5 text-[var(--dim)]">{item.note}</p>
-                          )}
-                          {(item.disabled || item.categoryDisabled) && (
-                            <p className="mt-0.5 text-xs text-[var(--warn)]">
-                              {disabledHint(item)}
+                            {item.note && <p>{item.note}</p>}
+                            {(item.disabled || item.categoryDisabled) && (
+                              <p className="text-[var(--warn)]">{disabledHint(item)}</p>
+                            )}
+                            <p className="flex items-center gap-1 pt-0.5">
+                              {item.pin && (
+                                <PinButton
+                                  {...pinProps(item.pin.kind, item.pin.refKey, item.pin.label)}
+                                />
+                              )}
+                              <button
+                                type="button"
+                                aria-label={`编辑${item.name}`}
+                                aria-expanded={editingKey === item.refKey}
+                                onClick={() => {
+                                  setEditingKey(editingKey === item.refKey ? null : item.refKey);
+                                  setShowAdd(false);
+                                }}
+                                className="inline-flex items-center gap-1 rounded-full px-2 text-xs font-medium text-[var(--accent)]"
+                              >
+                                <Pencil size={13} /> 编辑
+                              </button>
                             </p>
-                          )}
-                        </div>
-                        <div className="flex shrink-0 flex-col items-end gap-1">
-                          <div className="flex items-center">
-                            {item.pin && (
-                              <PinButton
-                                {...pinProps(item.pin.kind, item.pin.refKey, item.pin.label)}
-                              />
-                            )}
-                            <button
-                              type="button"
-                              aria-label={`编辑${item.name}`}
-                              aria-expanded={editingKey === item.refKey}
-                              onClick={() => {
-                                setEditingKey(editingKey === item.refKey ? null : item.refKey);
-                                setShowAdd(false);
-                              }}
-                              className="shrink-0 rounded-full p-2 text-[var(--dim)]"
-                            >
-                              <Pencil size={16} />
-                            </button>
                           </div>
-                          <EnableSwitch
-                            enabled={!item.disabled}
-                            label={item.disabled ? `启用${item.name}` : `停用${item.name}`}
-                            onToggle={() =>
-                              toggleItem.mutate({
-                                refKey: item.registryRefKey ?? item.refKey,
-                                disabled: !item.disabled,
-                              })
-                            }
+                        )}
+                        {editingKey === item.refKey && (
+                          <CapabilityForm
+                            initial={item}
+                            onDone={() => setEditingKey(null)}
+                            onChanged={onChanged}
                           />
-                        </div>
-                      </div>
-                      {editingKey === item.refKey && (
-                        <CapabilityForm
-                          initial={item}
-                          onDone={() => setEditingKey(null)}
-                          onChanged={onChanged}
-                        />
-                      )}
-                    </li>
-                  ))}
+                        )}
+                      </li>
+                    );
+                  })}
                 </ul>
-              </div>
+              )}
             </div>
           );
         })
       )}
     </Section>
   );
+}
+
+function capabilityDomId(item: CapabilityItem): string {
+  return item.pin ? `item-${item.pin.kind}-${item.pin.refKey}` : `item-cap-${item.refKey}`;
 }
 
 function CapabilityForm({
@@ -2669,170 +3276,164 @@ function CapabilityForm({
 function DirsSection({
   snapshot,
   pinProps,
+  refresh,
+  focusId,
 }: {
   snapshot: Snapshot;
   pinProps: PinPropsFn;
+  refresh: SectionRefreshProp;
+  focusId: string | null;
 }) {
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
   const max = Math.max(1, ...snapshot.dirs.map((d) => d.bytes));
+  const TOP = 5;
+  useEffect(() => {
+    if (focusId?.startsWith("item-dir-")) {
+      const name = focusId.slice("item-dir-".length);
+      if (snapshot.dirs.findIndex((d) => d.name === name) >= TOP) setShowAll(true);
+      setExpanded(name);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusId]);
+  const visibleDirs = showAll ? snapshot.dirs : snapshot.dirs.slice(0, TOP);
+  const hiddenCount = snapshot.dirs.length - visibleDirs.length;
   return (
     <Section
       id="sec-dirs"
       icon={<FolderOpen size={18} />}
       title="工作区文件"
-      hint="小弟电脑里各文件夹占多大，点一行看里面最大的文件。"
-      
-      aside={`${fmtBytes(snapshot.workspaceTotalBytes)} · ${snapshot.workspaceFileCount.toLocaleString("zh-CN")} 个文件（不含 node_modules 等缓存）`}
+      aside={`${fmtBytes(snapshot.workspaceTotalBytes)} · ${snapshot.workspaceFileCount.toLocaleString("zh-CN")} 个文件`}
+      refresh={refresh}
     >
-      <div className="rounded-[var(--radius)] bg-[var(--surface)] p-4">
-        <ul className="divide-y divide-[var(--border)]">
-          {snapshot.dirs.map((d) => {
-            const open = expanded === d.name;
-            return (
-              <li key={d.name} id={`item-dir-${d.name}`} className="scroll-mt-16 py-2.5">
-                <div className="flex items-start gap-2">
-                  <button
-                    type="button"
-                    aria-expanded={open}
-                    aria-label={`${open ? "收起" : "展开"}目录 ${d.name} 的大文件`}
-                    onClick={() => setExpanded(open ? null : d.name)}
-                    className="min-w-0 flex-1 text-left"
-                  >
-                    <span className="flex items-baseline gap-2">
-                      <span className="mono text-sm font-semibold">{d.name}</span>
-                      <span className="mono text-sm text-[var(--accent)]">
-                        {fmtBytes(d.bytes)}
-                      </span>
-                      <span className="text-xs text-[var(--dim)]">
-                        {d.fileCount.toLocaleString("zh-CN")} 个文件
-                      </span>
-                      <ChevronDown
-                        size={15}
-                        className={`ml-auto shrink-0 text-[var(--dim)] ${open ? "rotate-180" : ""}`}
-                      />
-                    </span>
-                    {d.description && (
-                      <span className="mt-0.5 block text-xs text-[var(--dim)]">
-                        {d.description}
-                      </span>
-                    )}
-                    <span className="mt-1.5 block h-1.5 overflow-hidden rounded-full bg-[var(--surface-alt)]">
-                      <span
-                        className="block h-full rounded-full bg-[var(--accent)]"
-                        style={{ width: `${Math.max(1, (d.bytes / max) * 100)}%` }}
-                      />
-                    </span>
-                  </button>
-                  <PinButton {...pinProps("dir", d.name, d.name)} />
-                </div>
-                {open && (
-                  <ul className="mt-2 space-y-1 pl-1">
-                    {d.largestFiles.length === 0 && (
-                      <li className="text-xs text-[var(--dim)]">这个目录里没什么文件</li>
-                    )}
-                    {d.largestFiles.map((f) => (
-                      <li
-                        key={f.name}
-                        className="flex items-baseline justify-between gap-3 text-xs"
+      <div className="rounded-[var(--radius)] bg-[var(--surface)] px-4 py-1">
+        {snapshot.dirs.length === 0 ? (
+          <p className="py-3 text-sm text-[var(--dim)]">暂无目录数据</p>
+        ) : (
+          <>
+            <ul className="divide-y divide-[var(--border)]">
+              {visibleDirs.map((d) => {
+                const open = expanded === d.name;
+                return (
+                  <li key={d.name} id={`item-dir-${d.name}`} className="scroll-mt-24 py-2.5">
+                    <div className="flex items-start gap-1.5">
+                      <button
+                        type="button"
+                        aria-expanded={open}
+                        aria-label={`${open ? "收起" : "展开"}目录 ${d.name} 的大文件`}
+                        onClick={() => setExpanded(open ? null : d.name)}
+                        className="min-w-0 flex-1 text-left"
+                        style={{ minHeight: "1.5rem" }}
                       >
-                        <span className="mono min-w-0 break-all text-[var(--dim)]">{f.name}</span>
-                        <span className="mono shrink-0">{fmtBytes(f.bytes)}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-        {snapshot.dirs.length === 0 && (
-          <p className="text-sm text-[var(--dim)]">暂无目录数据</p>
+                        <span className="flex items-baseline gap-2">
+                          <span className="mono min-w-0 break-all text-sm font-semibold">{d.name}</span>
+                          <span className="mono shrink-0 text-sm text-[var(--accent)]">
+                            {fmtBytes(d.bytes)}
+                          </span>
+                          <span className="shrink-0 text-xs text-[var(--dim)]">
+                            {d.fileCount.toLocaleString("zh-CN")} 个文件
+                          </span>
+                          <ChevronDown
+                            size={15}
+                            className={`ml-auto shrink-0 text-[var(--dim)] ${open ? "rotate-180" : ""}`}
+                          />
+                        </span>
+                        <span className="mt-1.5 block h-1.5 overflow-hidden rounded-full bg-[var(--surface-alt)]">
+                          <span
+                            className="block h-full rounded-full bg-[var(--accent)]"
+                            style={{ width: `${Math.max(1, (d.bytes / max) * 100)}%` }}
+                          />
+                        </span>
+                      </button>
+                      <PinButton {...pinProps("dir", d.name, d.name)} />
+                    </div>
+                    {open && (
+                      <div className="mt-2">
+                        {d.description && (
+                          <p className="mb-1.5 text-xs text-[var(--dim)]">{d.description}</p>
+                        )}
+                        <ul className="space-y-1">
+                          {d.largestFiles.length === 0 && (
+                            <li className="text-xs text-[var(--dim)]">这个目录里没什么文件</li>
+                          )}
+                          {d.largestFiles.map((f) => (
+                            <li
+                              key={f.name}
+                              className="flex items-baseline justify-between gap-3 text-xs"
+                            >
+                              <span className="mono min-w-0 break-all text-[var(--dim)]">{f.name}</span>
+                              <span className="mono shrink-0">{fmtBytes(f.bytes)}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+            {(hiddenCount > 0 || showAll) && snapshot.dirs.length > TOP && (
+              <button
+                type="button"
+                aria-expanded={showAll}
+                onClick={() => setShowAll((v) => !v)}
+                className="flex w-full items-center gap-1 border-t border-[var(--border)] py-2 text-sm text-[var(--dim)]"
+              >
+                {showAll ? "只看最大的 5 个" : `其余 ${hiddenCount} 个目录`}
+                <ChevronDown
+                  size={15}
+                  className={`ml-auto ${showAll ? "rotate-180" : ""}`}
+                />
+              </button>
+            )}
+            <p className="border-t border-[var(--border)] py-2 text-xs text-[var(--dim)]">
+              文件数不含 node_modules 等缓存；点目录看里面最大的文件。
+            </p>
+          </>
         )}
       </div>
     </Section>
   );
 }
 
-function ServicesSection({
+function MemorySection({
   snapshot,
-  pinProps,
+  refresh,
 }: {
   snapshot: Snapshot;
-  pinProps: PinPropsFn;
+  refresh: SectionRefreshProp;
 }) {
-  return (
-    <Section id="sec-services" icon={<Plug size={18} />} title="已连接服务" hint="绿点是连着能用，灰点是没连，黄点是这次没查清。">
-      <div className="rounded-[var(--radius)] bg-[var(--surface)] p-4">
-        <ul className="divide-y divide-[var(--border)]">
-          {snapshot.services.map((s) => (
-            <li
-              key={s.name}
-              id={`item-service-${s.name}`}
-              className="flex scroll-mt-16 items-start gap-2 py-2.5"
-            >
-              <span
-                aria-hidden
-                className="mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full"
-                style={{
-                  backgroundColor:
-                    s.status === "connected"
-                      ? "var(--good)"
-                      : s.status === "unknown"
-                        ? "var(--warn)"
-                        : "var(--dim)",
-                  opacity: s.status === "not_connected" ? 0.45 : 1,
-                }}
-              />
-              <div className="min-w-0 flex-1">
-                <p className="text-sm font-medium">
-                  {s.name}
-                  <span className="ml-2 text-xs text-[var(--dim)]">
-                    {s.status === "connected"
-                      ? "已连接"
-                      : s.status === "unknown"
-                        ? "状态未知"
-                        : "未连接"}
-                  </span>
-                </p>
-                {s.note && <p className="mt-0.5 text-xs text-[var(--dim)]">{s.note}</p>}
-              </div>
-              <PinButton {...pinProps("service", s.name, s.name)} />
-            </li>
-          ))}
-        </ul>
-        {snapshot.services.length === 0 && (
-          <p className="text-sm text-[var(--dim)]">暂无服务数据</p>
-        )}
-      </div>
-    </Section>
-  );
-}
-
-function MemorySection({ snapshot }: { snapshot: Snapshot }) {
   const m = snapshot.memory;
   const stats: Array<[string, string]> = [
-    [String(m.longTermEntries), "长期记忆条目"],
-    [String(m.dailyNoteCount), "每日记录篇数"],
-    [m.latestDailyDate ?? "—", "最近一篇记录"],
-    [`${m.peopleCount} 人 · ${m.groupsCount} 组`, "人物与群组档案"],
+    [String(m.longTermEntries), "长期记忆"],
+    [String(m.dailyNoteCount), "每日记录"],
+    [(m.latestDailyDate ?? "—").replace(/^\d{4}-/, ""), "最近一篇"],
+    [`${m.peopleCount}人·${m.groupsCount}组`, "人物/群组"],
   ];
   return (
     <Section
       id="sec-memory"
       icon={<Brain size={18} />}
       title="记忆概览"
-      hint="小弟记住了多少事，只看数量，不在这里铺正文。"
-      
-      aside={m.lastUpdated ? `长期记忆更新于 ${fmtDateTime(m.lastUpdated)}` : undefined}
+      aside={m.lastUpdated ? `更新于 ${fmtDateTime(m.lastUpdated)}` : undefined}
+      refresh={refresh}
+      collapsible
+      defaultOpen={false}
     >
-      <div className="grid grid-cols-2 gap-2.5">
+      <div className="grid grid-cols-4 gap-2">
         {stats.map(([value, label]) => (
-          <div key={label} className="flex h-[92px] flex-col rounded-[var(--radius)] bg-[var(--surface)] p-4">
-            <p className="mono truncate text-2xl font-semibold text-[var(--accent)]">{value}</p>
-            <p className="mt-1 text-sm text-[var(--dim)]">{label}</p>
+          <div
+            key={label}
+            className="rounded-[var(--radius)] bg-[var(--surface)] px-2 py-2.5 text-center"
+          >
+            <p className="mono truncate text-base font-semibold text-[var(--accent)]">
+              {value}
+            </p>
+            <p className="mt-0.5 truncate text-xs text-[var(--dim)]">{label}</p>
           </div>
         ))}
       </div>
+      <p className="mt-2 text-xs text-[var(--dim)]">只看数量，正文不在这里铺。</p>
     </Section>
   );
 }
