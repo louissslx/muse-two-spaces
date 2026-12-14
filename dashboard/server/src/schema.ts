@@ -9,6 +9,20 @@ export const snapshots = sqliteTable("snapshots", {
   collectedAt: integer("collected_at", { mode: "timestamp_ms" }).notNull(),
 });
 
+// Quota card state (single row, id = 1): Muse weekly quota + GitHub
+// Actions quota per account, stored as the validated JSON payload written
+// by saveQuota. Kept apart from the dashboard snapshot so a snapshot
+// refresh never wipes quota data and vice versa. The GitHub part keeps
+// the snake_case shape of ~/workspace/tools/github-quota/github_quota.py
+// --json verbatim, so adding an account is just one more array entry.
+export const quotaState = sqliteTable("quota_state", {
+  id: integer("id").primaryKey(),
+  payload: text("payload").notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
 // Things the user pinned from the dashboard (a project, skill, directory,
 // service, task or space). kind + refKey identify the snapshot item; label is
 // kept so a pin still reads sensibly if the item disappears from a snapshot.

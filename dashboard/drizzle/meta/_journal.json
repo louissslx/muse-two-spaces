@@ -43,6 +43,13 @@
       "when": 1797004627472,
       "tag": "0006_capability_usage_update_disable_linkage",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797255302411,
+      "tag": "0007_quota_card_state",
+      "breakpoints": true
     }
   ]
 }

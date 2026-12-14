@@ -98,6 +98,19 @@ const snapshotSchema = z.object({
       z.object({
         name: z.string().min(1).max(80),
         slug: z.string().min(1).max(80),
+        // Health light inputs, collected on refresh. All optional so
+        // snapshots saved before these fields still parse; the page
+        // shows 没查过 (yellow) instead of pretending healthy.
+        // dataUpdatedAt: last time the space's own data changed
+        // (app.db file mtime, stat only — never open the db).
+        dataUpdatedAt: z.string().max(80).nullable().optional(),
+        // The space's own scheduled refresh task, if it has one.
+        taskLabel: z.string().max(120).nullable().optional(),
+        taskStatus: z
+          .enum(["success", "failed", "never", "unknown", "none"])
+          .optional(),
+        taskLastRunAt: z.string().max(80).nullable().optional(),
+        healthNote: z.string().max(200).optional(),
       }),
     )
     .max(30),
@@ -112,6 +125,69 @@ const snapshotSchema = z.object({
 });
 
 type Snapshot = z.infer<typeof snapshotSchema>;
+
+// ---- 额度卡 (quota card, multi-account) ----
+// GitHub accounts keep the exact snake_case shape printed by
+// ~/workspace/tools/github-quota/github_quota.py --json, so the refresh
+// agent can pass the script output through verbatim and a new account is
+// just one more entry. Muse quota is checked by the main conversation
+// (subscription-status) and written in the same payload. Percentages are
+// "used" percentages; alert thresholds are 70/85/95 on the client.
+const githubQuotaAccountSchema = z.object({
+  login: z.string().min(1).max(80),
+  role: z.string().max(40).default(""),
+  connector: z.string().max(120).optional(),
+  status: z.enum(["ok", "not_connected", "error"]),
+  manual_status: z.enum(["locked"]).nullable().optional(),
+  minutes_used: z.number().nonnegative().nullable().optional(),
+  mac_minutes: z.number().nonnegative().nullable().optional(),
+  runs: z.number().int().nonnegative().nullable().optional(),
+  runs_success: z.number().int().nonnegative().nullable().optional(),
+  runs_failure: z.number().int().nonnegative().nullable().optional(),
+  gross_usd: z.number().nonnegative().nullable().optional(),
+  net_usd: z.number().nonnegative().nullable().optional(),
+  included_minutes: z.number().nonnegative().nullable().optional(),
+  included_usd_ref: z.number().positive().nullable().optional(),
+  used_pct: z.number().min(0).max(1000).nullable().optional(),
+  estimate: z.boolean().optional(),
+  source: z.string().max(60).optional(),
+  alert_level: z
+    .enum(["ok", "warn", "high", "critical", "locked", "unknown"])
+    .optional(),
+  alert_message: z.string().max(200).optional(),
+  message: z.string().max(300).optional(),
+  note: z.string().max(300).optional(),
+  checked_at: z.string().max(60).optional(),
+});
+
+const quotaSchema = z.object({
+  checked_at: z.string().min(1).max(60),
+  muse: z
+    .object({
+      plan_label: z.string().min(1).max(40),
+      used_pct: z.number().min(0).max(1000),
+      reset_at: z.string().max(60).nullable(),
+      invite_reward_used_pct: z.number().min(0).max(1000).nullable(),
+      checked_at: z.string().min(1).max(60),
+      note: z.string().max(200).default(""),
+    })
+    .nullable(),
+  github: z.object({
+    checked_at: z.string().min(1).max(60),
+    accounts: z.array(githubQuotaAccountSchema).max(10),
+  }),
+});
+
+type Quota = z.infer<typeof quotaSchema>;
+
+// Quota seed: intentionally empty in this export. The receiving Muse
+// writes the new user's first real reading via saveQuota after an
+// actual check; never seed invented numbers.
+const QUOTA_SEED: Quota = {
+  checked_at: "1970-01-01T00:00:00.000Z",
+  muse: null,
+  github: { checked_at: "1970-01-01T00:00:00.000Z", accounts: [] },
+};
 
 // ---- 能力库 (capability library) ----
 // Eight use-categories and five origins, as agreed with the user. The
@@ -221,9 +297,10 @@ const REFRESH_MESSAGE = `刷新 Muse 仪表盘（空间 muse-yi-biao-pan）的�
 3. skills：/opt/muse/skills 下每个目录是一个内置技能（custom=false），~/workspace/custom-skills 下的是自定义技能（custom=true）。每个技能给一句中文说明（看它的 SKILL.md 标题和开头概括，不要照抄英文长句）。技能的用途分类（视频与媒体/文档与办公/项目与运营/生活服务/财务/健康/沟通与社交/系统与工具）由页面按技能名归类，你不用填；能力库的登记条目（外装工具、状态标记等）存在独立表里，刷新不要动它。
 4. dirs 与工作区总量：统计 ~/workspace 下各顶层目录（跳过隐藏目录），字节数为文件实际字节合计，排除 node_modules、.hatch-browser、.git。只收 >=100KB 的目录，外加 goals、your_files、custom-skills（再小也收）。每个目录给中文说明（它装的是什么）、bytes、fileCount、largestFiles（最大的 5 个文件，name 写相对 ~/workspace 的路径）。workspaceTotalBytes/workspaceFileCount 是同一口径下全部顶层目录的合计。
 5. services：按连接器实际状态列用户关心的服务，名称用固定写法以便能力库合并（如 Canva 可画、Facebook、Instagram、Threads、GitHub、Gmail 邮件、Google 日历；用户另有自建桥接/外装服务也一并列，名称与能力库登记一致）。已连接的标 connected 并在 note 注明账号或授权范围（不要写凭证）；没连的标 not_connected 并注明未连接，不要编造未读数。健康检查口径：查不到、无法确认的标 unknown 并在 note 说明，不要假装已连接，也不要把未知标成断开。
-6. spaces：ls ~/workspace/ts-spaces/，每个空间读其 space.json 的 name，slug 用目录名，列全部空间。
+6. spaces（带健康灯数据）：ls ~/workspace/ts-spaces/，每个空间读其 space.json 的 name，slug 用目录名（列全部空间）。每个空间再填：dataUpdatedAt=该空间 app.db 文件的修改时间 ISO（只 stat 看时间，绝不打开或查询数据库；没有 app.db 就填 null 并在 healthNote 说明）；taskLabel/taskStatus/taskLastRunAt=这个空间自己的定时刷新任务——用 cron.list 按任务 id/标题与空间 slug 或名称对应（如仪表盘自己的每日刷新任务对应本空间），再用 cron.runs 查最近一次运行：success 成功/failed 失败/never 从没跑过/unknown 查不到；没有对应定时任务的空间 taskStatus 填 none、taskLabel 填 null（这是正常情况，不要编任务）。healthNote 一句大白话说明（如「每天自动刷新」「靠手动打开更新」），查不到就如实写查不到。
 7. memory：只报概况——~/MEMORY.md 中以「- 」开头的条目数、~/memory/ 下日记（YYYY-MM-DD.md）篇数与最新日期、MEMORY.md 修改时间、~/memory/people 与 ~/memory/groups 下除 INDEX.md 外的档案数。不要把记忆正文写进快照。
-8. collectedAt 写采集时刻的 ISO 时间。`;
+8. collectedAt 写采集时刻的 ISO 时间。
+9. 额度卡（与快照分开存，另调 saveQuota）：若用户有 GitHub 额度查询脚本，跑它并把输出的 checked_at 与 accounts 原样放进 saveQuota 的 github 字段（snake_case 不要改名、不要自己算百分比；查不到如实传状态，不编数；估算数必须 estimate=true，页面会标「估算·非官方账单数」）。Muse 额度：先调 getDashboard 读现有 quota；只有这次真的查到了已用百分比、重置时间和邀请奖励已用百分比，才更新 muse 字段并写新的 checked_at；查不到就把现有 muse 原样保留（页面会按 checked_at 标旧），绝不估算。saveQuota 的 checked_at 写本次额度采集时刻。额度采集失败不要影响 saveSnapshot，快照照常写入。`;
 
 // ---- GitHub update check ----
 // Read-only: fetches the repo's latest commit date from the public GitHub
@@ -346,6 +423,7 @@ export const Actions = {
     request: z.object({}),
     response: z.object({
       snapshot: snapshotSchema.nullable(),
+      quota: quotaSchema.nullable(),
       pins: z.array(
         z.object({
           id: z.number(),
@@ -386,6 +464,20 @@ export const Actions = {
           snapshot = null;
         }
       }
+      const [quotaRow] = await db
+        .select()
+        .from(schema.quotaState)
+        .where(eq(schema.quotaState.id, 1))
+        .limit(1);
+      let quota: Quota | null = null;
+      if (quotaRow) {
+        try {
+          const parsed = quotaSchema.safeParse(JSON.parse(quotaRow.payload));
+          if (parsed.success) quota = parsed.data;
+        } catch {
+          quota = null;
+        }
+      }
       const pinRows = await db.select().from(schema.pins).orderBy(asc(schema.pins.id));
       const entryRows = await db
         .select()
@@ -405,6 +497,7 @@ export const Actions = {
         .limit(1);
       return {
         snapshot,
+        quota,
         pins: pinRows.map((p) => ({
           id: p.id,
           kind: p.kind,
@@ -497,6 +590,48 @@ export const Actions = {
       });
       ctx.invalidateQueries();
       return { status };
+    },
+  }),
+
+  saveQuota: defineAction({
+    description:
+      "Saves the quota-card state: Muse weekly quota plus GitHub Actions quota per account (github part is github_quota.py --json verbatim, snake_case). Called by the refresh task or the main conversation after a real check; never estimate missing numbers.",
+    request: z.object({ quota: quotaSchema }),
+    response: z.object({ ok: z.boolean(), accounts: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await db
+        .insert(schema.quotaState)
+        .values({ id: 1, payload: JSON.stringify(args.quota), updatedAt: new Date() })
+        .onConflictDoUpdate({
+          target: schema.quotaState.id,
+          set: { payload: JSON.stringify(args.quota), updatedAt: new Date() },
+        });
+      ctx.invalidateQueries();
+      return { ok: true, accounts: args.quota.github.accounts.length };
+    },
+  }),
+
+  seedQuotaCard: defineAction({
+    description:
+      "Seeds an empty quota card only if no quota state exists yet; never overwrites later refreshes. First real numbers come via saveQuota.",
+    request: z.object({}),
+    response: z.object({ seeded: z.boolean() }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const [existing] = await db
+        .select()
+        .from(schema.quotaState)
+        .where(eq(schema.quotaState.id, 1))
+        .limit(1);
+      if (existing) return { seeded: false };
+      await db.insert(schema.quotaState).values({
+        id: 1,
+        payload: JSON.stringify(QUOTA_SEED),
+        updatedAt: new Date(),
+      });
+      ctx.invalidateQueries();
+      return { seeded: true };
     },
   }),
 
@@ -633,7 +768,7 @@ export const Actions = {
 
   seedCapabilityLibrary: defineAction({
     description:
-      "Seeds the capability library once from CAPABILITY_SEED (empty in the exported template; the receiving Muse fills it with the new user's own registrations); insert-or-ignore, so it never overwrites later edits.",
+      "Seeds the capability library once with the real registrations known at build time (Concat, the WeChat bridge, the custom skill, connected services and built spaces); insert-or-ignore, so it never overwrites later edits.",
     request: z.object({}),
     response: z.object({ seeded: z.number() }),
     async handler(ctx) {

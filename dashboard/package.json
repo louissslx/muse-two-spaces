@@ -1,9 +1,9 @@
 {
   "dependencies": {
-    "@hatch/space-sdk": "*",
+    "@hatch/space-sdk": "file:/opt/hatch/skills/spaces/ts-runtime/dist/space-sdk.tgz",
     "@tanstack/react-query": "5.100.10",
     "drizzle-orm": "0.45.2",
-    "lucide-react": "*",
+    "lucide-react": "file:/home/hatch/workspace/space-deps/muse-yi-biao-pan/dbcbef5279ca43f741c22090b70270ed06ae62713bc9dd82ca9e2d4d3269be0957e043296df95c74182b813a17da3ef507762fba02bf347dc119493e13fa7f17.tgz",
     "react": "19.2.5",
     "react-dom": "19.2.5",
     "recharts": "2.15.3",
@@ -17,7 +17,7 @@
     "tailwindcss-safe-area": "1.3.0",
     "typescript": "5.6.3"
   },
-  "name": "muse-dashboard",
+  "name": "hatch-ts-space-muse-yi-biao-pan",
   "packageManager": "bun@1.3.10",
   "private": true,
   "scripts": {

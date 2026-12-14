@@ -63,7 +63,11 @@
 
 @layer base {
   button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
-    min-height: 2.25rem;
+    min-height: 2.5rem;
+  }
+  /* Never let a long word or path push the page sideways on phones. */
+  html, body {
+    overflow-x: hidden;
   }
   body {
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",

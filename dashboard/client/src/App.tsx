@@ -10,6 +10,7 @@ ChevronDown,
 CircleCheck,
 ExternalLink,
 FolderOpen,
+Gauge,
 LayoutGrid,
 Pencil,
 Pin,
@@ -29,6 +30,8 @@ const FIELDS = actionFields<typeof Actions>();
 
 type Dashboard = ApiResponse<typeof api, "getDashboard">;
 type Snapshot = NonNullable<Dashboard["snapshot"]>;
+type Quota = NonNullable<Dashboard["quota"]>;
+type GithubQuotaAccount = Quota["github"]["accounts"][number];
 type PinKind = Dashboard["pins"][number]["kind"];
 
 function fmtBytes(bytes: number): string {
@@ -158,10 +161,10 @@ export function App() {
             failed: "这次刷新没成功，先看上次的数据",
             slow: "刷新比平时慢，可能还在跑",
           }}
-          className="mt-1 text-xs text-[var(--dim)]"
+          className="mt-1 min-h-4 text-xs text-[var(--dim)]"
         />
 
-        {dashboard.isPending && <p className="py-16 text-center text-[var(--dim)]">加载中…</p>}
+        {dashboard.isPending && <DashboardSkeleton />}
         {dashboard.error && (
           <p className="py-16 text-center text-[var(--dim)]">
             没加载出来，检查网络后下拉重试
@@ -169,18 +172,27 @@ export function App() {
         )}
 
         {data && !snapshot && (
-          <div className="mt-10 rounded-[var(--radius)] bg-[var(--surface)] p-6 text-center">
+          <>
+            <QuotaSection quota={data.quota} />
+            <div className="mt-10 rounded-[var(--radius)] bg-[var(--surface)] p-6 text-center">
             <p className="text-base font-medium">仪表盘还没数据</p>
             <p className="mt-2 text-sm text-[var(--dim)]">
-              点上面的「手动刷新」，Muse会把项目、任务、技能、文件这些现况采集进来。
+              点上面的「手动刷新」，小弟会把项目、任务、技能、文件这些现况采集进来。
             </p>
-          </div>
+            </div>
+          </>
         )}
 
         {data && snapshot && (
           <>
             <NavChips />
-            <Overview snapshot={snapshot} capabilities={capabilities} status={data.status} />
+            <QuotaSection quota={data.quota} />
+            <Overview
+              snapshot={snapshot}
+              capabilities={capabilities}
+              status={data.status}
+              quota={data.quota}
+            />
             <PinnedSection data={data} onChanged={invalidate} />
             <ProjectsSection snapshot={snapshot} pinProps={pinProps} />
             <TasksSection snapshot={snapshot} pinProps={pinProps} />
@@ -207,8 +219,28 @@ type PinPropsFn = (
   label: string,
 ) => { pinned: boolean; label: string; onToggle: () => void };
 
+// Equal-height skeleton: the page keeps its shape while loading, so
+// content arriving does not shove everything down.
+function DashboardSkeleton() {
+  return (
+    <div aria-label="正在加载" className="mt-4 space-y-2.5">
+      <div className="h-9 rounded-full bg-[var(--surface)]" />
+      {[0, 1, 2].map((i) => (
+        <div key={i} className="h-[112px] rounded-[var(--radius)] bg-[var(--surface)] sm:h-[92px]" />
+      ))}
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+        {[0, 1, 2, 3, 4, 5].map((i) => (
+          <div key={i} className="h-[104px] rounded-[var(--radius)] bg-[var(--surface)]" />
+        ))}
+      </div>
+      <p className="pt-2 text-center text-sm text-[var(--dim)]">正在加载，马上好…</p>
+    </div>
+  );
+}
+
 function NavChips() {
   const items: Array<[string, string]> = [
+    ["额度", "sec-quota"],
     ["概览", "sec-overview"],
     ["置顶", "sec-pinned"],
     ["项目", "sec-projects"],
@@ -222,14 +254,14 @@ function NavChips() {
   return (
     <nav
       aria-label="分区导航"
-      className="sticky top-0 z-10 -mx-4 mt-4 flex flex-wrap gap-1.5 bg-[var(--bg)]/90 px-4 py-2 backdrop-blur"
+      className="sticky top-0 z-10 -mx-4 mt-4 flex h-[52px] items-center gap-1.5 overflow-x-auto bg-[var(--bg)]/90 px-4 py-2 backdrop-blur [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
       {items.map(([label, id]) => (
         <button
           key={id}
           type="button"
           onClick={() => scrollToId(id)}
-          className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-sm text-[var(--dim)]"
+          className="shrink-0 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-sm text-[var(--dim)]"
         >
           {label}
         </button>
@@ -243,21 +275,26 @@ function Section({
   icon,
   title,
   aside,
+  hint,
   children,
 }: {
   id: string;
   icon: ReactNode;
   title: string;
   aside?: string;
+  // One plain-language line saying what this section is for.
+  hint?: string;
   children: ReactNode;
 }) {
   return (
-    <section id={id} className="mt-8 scroll-mt-4">
-      <div className="mb-3 flex items-baseline gap-2">
+    <section id={id} className="mt-8 scroll-mt-16">
+      <div className="mb-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
         <span className="translate-y-0.5 text-[var(--accent)]">{icon}</span>
         <h2 className="shrink-0 text-lg font-semibold">{title}</h2>
         {aside && <span className="min-w-0 text-xs text-[var(--dim)]">{aside}</span>}
       </div>
+      {hint && <p className="mb-3 text-xs leading-5 text-[var(--dim)]">{hint}</p>}
+      {!hint && <div className="mb-2" />}
       {children}
     </section>
   );
@@ -287,11 +324,356 @@ function PinButton({
   );
 }
 
+// ---- 额度卡 (quota card, multi-account) ----
+// Fixed-height rows so adding an account or refreshing numbers never
+// shifts the layout. Status colours by used %: <70 green, 70-85 yellow,
+// 85-95 orange, >=95 red; locked grey; not-connected dashed.
+function fmtPct(pct: number): string {
+  return `${Number.isInteger(pct) ? pct : pct.toFixed(1)}%`;
+}
+
+function quotaBarColor(pct: number): string {
+  if (pct >= 95) return "bg-red-500";
+  if (pct >= 85) return "bg-orange-500";
+  if (pct >= 70) return "bg-amber-400";
+  return "bg-emerald-500";
+}
+
+function quotaTextColor(pct: number): string {
+  if (pct >= 95) return "text-red-600 dark:text-red-400";
+  if (pct >= 85) return "text-orange-600 dark:text-orange-400";
+  if (pct >= 70) return "text-amber-600 dark:text-amber-400";
+  return "text-emerald-600 dark:text-emerald-400";
+}
+
+function isStaleQuota(checkedAt: string | null | undefined, now: number): boolean {
+  if (!checkedAt) return false;
+  const t = new Date(checkedAt).getTime();
+  return !Number.isNaN(t) && now - t > 26 * 3_600_000;
+}
+
+function QuotaBar({ pct, colorClass }: { pct: number; colorClass: string }) {
+  return (
+    <div
+      className="h-2 overflow-hidden rounded-full bg-[var(--surface-alt)]"
+      role="progressbar"
+      aria-valuenow={Math.round(Math.min(100, Math.max(0, pct)))}
+      aria-valuemin={0}
+      aria-valuemax={100}
+    >
+      <div
+        className={`h-full rounded-full ${colorClass}`}
+        style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
+      />
+    </div>
+  );
+}
+
+// One fixed-height quota row: title line, bar, two-line detail.
+function QuotaRow({
+  title,
+  badge,
+  right,
+  bar,
+  detail,
+  dashed,
+  dimmed,
+}: {
+  title: string;
+  badge?: string;
+  right: ReactNode;
+  bar: ReactNode;
+  detail: string;
+  dashed?: boolean;
+  dimmed?: boolean;
+}) {
+  return (
+    <div
+      className={`flex h-[112px] flex-col justify-center gap-1.5 rounded-[var(--radius)] px-4 sm:h-[92px] ${
+        dashed
+          ? "border border-dashed border-[var(--border)]"
+          : "bg-[var(--surface)]"
+      } ${dimmed ? "opacity-70" : ""}`}
+    >
+      <div className="flex items-baseline gap-2">
+        <p className="min-w-0 truncate text-sm font-semibold">{title}</p>
+        {badge && (
+          <span className="shrink-0 rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-xs text-[var(--dim)]">
+            {badge}
+          </span>
+        )}
+        <span className="mono ml-auto shrink-0 text-base font-semibold">{right}</span>
+      </div>
+      {bar}
+      <p className="line-clamp-2 min-h-10 text-xs leading-5 text-[var(--dim)] sm:min-h-5">
+        {detail}
+      </p>
+    </div>
+  );
+}
+
+function githubAccountDetail(a: GithubQuotaAccount): string {
+  if (a.manual_status === "locked") {
+    const tail =
+      a.status === "not_connected"
+        ? "令牌待填，填后可核实数"
+        : a.message || "待补 user 权限核官方数";
+    return `额度用尽，不再编译 · ${tail}`;
+  }
+  if (a.status === "not_connected") {
+    return a.message || "待填令牌，填完自动出数";
+  }
+  if (a.status === "error") {
+    return a.message || "查询出错，刷新后再看";
+  }
+  const parts: string[] = [];
+  if (a.runs != null) {
+    parts.push(
+      `本月 ${a.runs} 轮（成功 ${a.runs_success ?? 0} · 失败 ${a.runs_failure ?? 0}）`,
+    );
+  }
+  if (a.mac_minutes != null) parts.push(`mac 分钟 ${a.mac_minutes}`);
+  if (a.gross_usd != null) {
+    parts.push(
+      `${a.estimate ? "估算" : "已用"} $${a.gross_usd.toFixed(2)}${
+        a.included_usd_ref != null ? `/$${a.included_usd_ref} 参考` : ""
+      }`,
+    );
+  } else if (a.minutes_used != null) {
+    parts.push(
+      `已用 ${a.minutes_used} 分钟${
+        a.included_minutes != null ? `/${a.included_minutes} 分钟` : ""
+      }`,
+    );
+  }
+  if (a.estimate) {
+    parts.push("按本月编译记录估的，不是官方账单数");
+  } else if (a.alert_message) {
+    parts.push(a.alert_message);
+  }
+  return parts.join(" · ") || "暂无用量数据";
+}
+
+function QuotaSection({ quota }: { quota: Dashboard["quota"] }) {
+  const [showAddHelp, setShowAddHelp] = useState(false);
+  const now = Date.now();
+  const muse = quota?.muse ?? null;
+  const accounts = quota?.github.accounts ?? [];
+  const stale =
+    quota !== null &&
+    (isStaleQuota(quota.checked_at, now) ||
+      isStaleQuota(muse?.checked_at, now) ||
+      accounts.some((a) => isStaleQuota(a.checked_at, now)));
+
+  return (
+    <Section
+      id="sec-quota"
+      icon={<Gauge size={19} />}
+      title="额度"
+      hint="还剩多少、什么时候重置，一眼看清。百分比是已经用掉的。"
+      aside={
+        quota
+          ? `查于 ${fmtDateTime(quota.checked_at)}${stale ? " · 已旧，刷新后更新" : ""} · 每日刷新顺带查`
+          : "还没查过"
+      }
+    >
+      {!quota ? (
+        <div className="flex h-[112px] flex-col items-center justify-center rounded-[var(--radius)] border border-dashed border-[var(--border)] px-4 text-center sm:h-[92px]">
+          <p className="text-sm font-medium">额度还没采集</p>
+          <p className="mt-1 text-xs text-[var(--dim)]">
+            点上面的「手动刷新」，或在聊天里让小弟查一次，就会显示在这里。
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-2.5">
+          {muse ? (
+            <QuotaRow
+              title="Muse"
+              badge={muse.plan_label}
+              right={
+                <span className={quotaTextColor(muse.used_pct)}>
+                  {fmtPct(muse.used_pct)}
+                </span>
+              }
+              bar={<QuotaBar pct={muse.used_pct} colorClass={quotaBarColor(muse.used_pct)} />}
+              detail={[
+                muse.reset_at ? `${fmtDateTime(muse.reset_at)} 重置` : "",
+                muse.invite_reward_used_pct !== null
+                  ? `邀请奖励已用 ${fmtPct(muse.invite_reward_used_pct)}`
+                  : "",
+                `${fmtDateTime(muse.checked_at)} 实查${isStaleQuota(muse.checked_at, now) ? " · 已旧" : ""}`,
+                muse.note,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            />
+          ) : (
+            <QuotaRow
+              title="Muse"
+              right={<span className="text-[var(--dim)]">未查</span>}
+              bar={<QuotaBar pct={0} colorClass="bg-[var(--border)]" />}
+              detail="还没查到 Muse 额度，在聊天里让小弟查一次写入"
+              dashed
+            />
+          )}
+
+          <p className="pt-1 text-sm font-medium text-[var(--dim)]">
+            GitHub 编译额度
+            <span className="ml-2 text-xs font-normal">
+              查于 {fmtDateTime(quota.github.checked_at)}
+            </span>
+          </p>
+          {accounts.map((a) => {
+            const locked = a.manual_status === "locked";
+            const pct = a.used_pct ?? null;
+            if (locked) {
+              return (
+                <QuotaRow
+                  key={a.login}
+                  title={a.login}
+                  badge={a.role || undefined}
+                  right={<span className="text-[var(--dim)]">已锁定</span>}
+                  bar={<QuotaBar pct={100} colorClass="bg-zinc-400 dark:bg-zinc-600" />}
+                  detail={githubAccountDetail(a)}
+                  dimmed
+                />
+              );
+            }
+            if (a.status !== "ok" || pct === null) {
+              return (
+                <QuotaRow
+                  key={a.login}
+                  title={a.login}
+                  badge={a.role || undefined}
+                  right={
+                    <span className="text-sm text-[var(--dim)]">
+                      {a.status === "not_connected" ? "待填令牌" : "查不到"}
+                    </span>
+                  }
+                  bar={<QuotaBar pct={0} colorClass="bg-[var(--border)]" />}
+                  detail={githubAccountDetail(a)}
+                  dashed={a.status === "not_connected"}
+                />
+              );
+            }
+            return (
+              <QuotaRow
+                key={a.login}
+                title={a.login}
+                badge={a.role || undefined}
+                right={
+                  <span className={quotaTextColor(pct)}>
+                    {fmtPct(pct)}
+                    {a.estimate && (
+                      <span className="ml-1 rounded-full bg-[var(--warn-bg)] px-1.5 py-0.5 text-xs font-medium text-[var(--warn)]">
+                        估算·非官方账单数
+                      </span>
+                    )}
+                  </span>
+                }
+                bar={<QuotaBar pct={pct} colorClass={quotaBarColor(pct)} />}
+                detail={`${githubAccountDetail(a)}${
+                  isStaleQuota(a.checked_at, now) ? " · 已旧" : ""
+                }`}
+              />
+            );
+          })}
+
+          <button
+            type="button"
+            onClick={() => setShowAddHelp((v) => !v)}
+            aria-expanded={showAddHelp}
+            className="flex h-11 w-full items-center justify-center gap-1.5 rounded-[var(--radius)] border border-dashed border-[var(--border)] text-sm text-[var(--dim)]"
+          >
+            <Plus size={15} /> 加账号
+          </button>
+          {showAddHelp && (
+            <p className="rounded-[var(--radius)] bg-[var(--surface)] p-4 text-sm leading-6 text-[var(--dim)]">
+              加第三个账号不用改页面：在聊天里跟小弟说一声，他会发一个填写链接，你按提示登录
+              GitHub、生成一串钥匙粘进去就行，填完这里自动多一行。两个账号都快用完时，小弟也会主动提醒你加。
+            </p>
+          )}
+        </div>
+      )}
+    </Section>
+  );
+}
+
 // ---- 健康告警 ----
 // Real checks over the latest snapshot + registry, not static text:
 // expected-connected services, task last-run outcomes, data staleness,
 // project attention items, available updates, pending real-disables and
 // 90-day-unused capabilities. Unknown is reported as unknown.
+// ---- 空间健康灯 ----
+// Green: data is recent and its refresh task (if any) last ran fine.
+// Yellow: not checked yet / task never ran or unknown / data over a
+// month old. Red: its refresh task failed. A space with no scheduled
+// task is normal (manual spaces), not a problem by itself.
+type SpaceItem = Snapshot["spaces"][number];
+interface SpaceHealth {
+  level: "green" | "yellow" | "red";
+  label: string;
+  detail: string;
+}
+function spaceHealth(space: SpaceItem, now: number): SpaceHealth {
+  const dataDays = daysSince(space.dataUpdatedAt ?? null, now);
+  const dataText =
+    space.dataUpdatedAt == null
+      ? "数据更新时间还没查过"
+      : `数据最近更新 ${fmtDateTime(space.dataUpdatedAt)}${
+          dataDays !== null && dataDays >= 1 ? `（${dataDays} 天前）` : ""
+        }`;
+  const taskText =
+    space.taskStatus === "success"
+      ? `自动刷新上次成功${space.taskLastRunAt ? `（${fmtDateTime(space.taskLastRunAt)}）` : ""}`
+      : space.taskStatus === "failed"
+        ? `自动刷新上次失败${space.taskLastRunAt ? `（${fmtDateTime(space.taskLastRunAt)}）` : ""}`
+        : space.taskStatus === "never"
+          ? "自动刷新任务还没跑过"
+          : space.taskStatus === "unknown"
+            ? "自动刷新跑没跑查不到"
+            : space.taskStatus === "none"
+              ? "没有自动刷新，靠打开时更新"
+              : "自动刷新情况还没查过";
+  const detail = [dataText, taskText, space.healthNote ?? ""]
+    .filter(Boolean)
+    .join(" · ");
+  if (space.taskStatus === "failed") {
+    return { level: "red", label: "要注意", detail };
+  }
+  if (
+    space.taskStatus === undefined ||
+    space.taskStatus === "never" ||
+    space.taskStatus === "unknown" ||
+    space.dataUpdatedAt == null ||
+    (dataDays !== null && dataDays > 30)
+  ) {
+    return {
+      level: "yellow",
+      label:
+        space.taskStatus === undefined && space.dataUpdatedAt == null
+          ? "还没查过"
+          : "有点旧",
+      detail,
+    };
+  }
+  return { level: "green", label: "正常", detail };
+}
+function HealthDot({ level }: { level: "green" | "yellow" | "red" }) {
+  return (
+    <span
+      aria-hidden
+      className={`inline-block h-2.5 w-2.5 shrink-0 rounded-full ${
+        level === "red"
+          ? "bg-red-500"
+          : level === "yellow"
+            ? "bg-amber-500"
+            : "bg-emerald-500"
+      }`}
+    />
+  );
+}
+
 interface HealthAlert {
   level: "red" | "yellow";
   title: string;
@@ -299,9 +681,8 @@ interface HealthAlert {
   target: string;
 }
 
-// Services the user expects to stay connected; a disconnect raises a
-// health alert. Empty in the exported template — the receiving Muse
-// fills this with the new user's actually-connected services.
+// Services that should stay connected for THIS user; fill in after
+// inspecting their setup. Empty in the exported template.
 const EXPECTED_CONNECTED: string[] = [];
 
 function buildHealthAlerts(
@@ -309,8 +690,60 @@ function buildHealthAlerts(
   capabilities: CapabilityItem[],
   status: Dashboard["status"],
   now: number,
+  quota: Dashboard["quota"],
 ): HealthAlert[] {
   const alerts: HealthAlert[] = [];
+  // Quota thresholds 70/85/95: >=95 red, 85-95 yellow here (the card
+  // itself shows the full green/yellow/orange/red scale). A locked old
+  // account alone is known state, not an alert; all accounts locked or
+  // >=95 means it is time to add another account.
+  if (quota?.muse) {
+    const pct = quota.muse.used_pct;
+    if (pct >= 85) {
+      alerts.push({
+        level: pct >= 95 ? "red" : "yellow",
+        title: `Muse ${quota.muse.plan_label}已用 ${fmtPct(pct)}`,
+        detail: `${quota.muse.reset_at ? `${fmtDateTime(quota.muse.reset_at)} 重置，` : ""}${pct >= 95 ? "省着用，大工程先攒批" : "注意节奏"}`,
+        target: "sec-quota",
+      });
+    }
+  }
+  if (quota) {
+    const accounts = quota.github.accounts;
+    for (const a of accounts) {
+      if (a.manual_status === "locked") continue;
+      const pct = a.used_pct ?? null;
+      if (a.status === "ok" && pct !== null && pct >= 85) {
+        alerts.push({
+          level: pct >= 95 ? "red" : "yellow",
+          title: `GitHub ${a.login} 编译额度已用 ${fmtPct(pct)}${a.estimate ? "（估算）" : ""}`,
+          detail: pct >= 95 ? "立即停编译或切账号" : "额度紧张，攒批编译",
+          target: "sec-quota",
+        });
+      } else if (a.status === "error") {
+        alerts.push({
+          level: "yellow",
+          title: `GitHub ${a.login} 额度查不到`,
+          detail: a.message || "查询出错，刷新后再看",
+          target: "sec-quota",
+        });
+      }
+    }
+    const usable = accounts.filter(
+      (a) =>
+        a.manual_status !== "locked" &&
+        a.status === "ok" &&
+        (a.used_pct ?? 0) < 95,
+    );
+    if (accounts.length > 0 && usable.length === 0) {
+      alerts.push({
+        level: "red",
+        title: "GitHub 编译账号全都用不了了",
+        detail: "全部账号已锁定或额度≥95%，该加第三个账号了，在聊天里让小弟发令牌链接",
+        target: "sec-quota",
+      });
+    }
+  }
   for (const name of EXPECTED_CONNECTED) {
     const svc = snapshot.services.find((s) => s.name === name);
     if (!svc) {
@@ -324,7 +757,7 @@ function buildHealthAlerts(
       alerts.push({
         level: "red",
         title: `${name} 已断开`,
-        detail: `相关功能暂时用不了${svc.note ? `（${svc.note}）` : ""}，在聊天里让Muse排查或去设置重连`,
+        detail: `相关功能暂时用不了${svc.note ? `（${svc.note}）` : ""}，在聊天里让小弟排查或去设置重连`,
         target: "sec-services",
       });
     } else if (svc.status === "unknown") {
@@ -341,7 +774,7 @@ function buildHealthAlerts(
       alerts.push({
         level: "red",
         title: `定时任务「${t.title}」最近一次运行失败`,
-        detail: `${t.lastRunAt ? `${fmtDateTime(t.lastRunAt)} · ` : ""}${t.lastRunDetail || "原因未记录"}，在聊天里让Muse查运行记录`,
+        detail: `${t.lastRunAt ? `${fmtDateTime(t.lastRunAt)} · ` : ""}${t.lastRunDetail || "原因未记录"}，在聊天里让小弟查运行记录`,
         target: "sec-tasks",
       });
     } else if (t.enabled && (t.lastRunStatus === "unknown" || t.lastRunStatus === undefined)) {
@@ -384,6 +817,24 @@ function buildHealthAlerts(
       target: "sec-overview",
     });
   }
+  for (const sp of snapshot.spaces) {
+    const h = spaceHealth(sp, now);
+    if (h.level === "red") {
+      alerts.push({
+        level: "red",
+        title: `空间「${sp.name}」自动刷新失败了`,
+        detail: `${h.detail}，在聊天里让小弟查一下`,
+        target: "sec-spaces",
+      });
+    } else if (h.label === "有点旧") {
+      alerts.push({
+        level: "yellow",
+        title: `空间「${sp.name}」数据有点旧`,
+        detail: h.detail,
+        target: "sec-spaces",
+      });
+    }
+  }
   for (const p of snapshot.projects) {
     if (p.attention.trim()) {
       alerts.push({
@@ -399,7 +850,7 @@ function buildHealthAlerts(
       alerts.push({
         level: "yellow",
         title: `${c.name} 有新版本`,
-        detail: `仓库最新提交 ${fmtDay(c.latestUpstreamAt)}，晚于安装日期 ${fmtDay(c.installedAt)}；只提示不自动更新，你点头Muse再升`,
+        detail: `仓库最新提交 ${fmtDay(c.latestUpstreamAt)}，晚于安装日期 ${fmtDay(c.installedAt)}；只提示不自动更新，你点头小弟再升`,
         target: "sec-capabilities",
       });
     }
@@ -411,7 +862,7 @@ function buildHealthAlerts(
       alerts.push({
         level: "yellow",
         title: `${c.name} 已停用，待真正${c.origin === "自定义技能" ? "移走" : "停服务"}`,
-        detail: "开关已关，在聊天里让Muse执行真停用并回写",
+        detail: "开关已关，在聊天里让小弟执行真停用并回写",
         target: "sec-capabilities",
       });
     }
@@ -431,16 +882,18 @@ function Overview({
   snapshot,
   capabilities,
   status,
+  quota,
 }: {
   snapshot: Snapshot;
   capabilities: CapabilityItem[];
   status: Dashboard["status"];
+  quota: Dashboard["quota"];
 }) {
   const activeProjects = snapshot.projects.filter((p) => p.status === "进行中").length;
   const enabledTasks = snapshot.tasks.filter((t) => t.enabled).length;
   const externalCount = capabilities.filter((c) => c.origin === "GitHub外装").length;
   const connected = snapshot.services.filter((s) => s.status === "connected").length;
-  const alerts = buildHealthAlerts(snapshot, capabilities, status, Date.now());
+  const alerts = buildHealthAlerts(snapshot, capabilities, status, Date.now(), quota);
   const hasRed = alerts.some((a) => a.level === "red");
 
   const stats: Array<{ value: string; label: string; sub: string; target: string }> = [
@@ -479,32 +932,44 @@ function Overview({
   ];
 
   return (
-    <section id="sec-overview" className="mt-5 scroll-mt-4">
+    <section id="sec-overview" className="mt-5 scroll-mt-16">
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-        {stats.map((s, i) => (
+        {stats.map((s) => (
           <button
             key={s.label}
             type="button"
             onClick={() => scrollToId(s.target)}
             aria-label={`查看${s.label}`}
-            className={`rounded-[var(--radius)] bg-[var(--surface)] p-4 text-left ${
-              i === 3 ? "col-span-2 sm:col-span-1" : ""
-            }`}
+            className="flex h-[104px] flex-col rounded-[var(--radius)] bg-[var(--surface)] p-4 text-left"
           >
-            <p className="mono text-3xl font-semibold text-[var(--accent)]">{s.value}</p>
+            <p className="mono truncate text-3xl font-semibold text-[var(--accent)]">{s.value}</p>
             <p className="mt-1 text-sm font-medium">{s.label}</p>
-            <p className="text-xs text-[var(--dim)]">{s.sub}</p>
+            <p className="line-clamp-2 text-xs leading-4 text-[var(--dim)]">{s.sub}</p>
           </button>
         ))}
-        <div className="rounded-[var(--radius)] bg-[var(--surface)] p-4">
+        <button
+          type="button"
+          onClick={() => scrollToId("sec-spaces")}
+          aria-label="查看我的空间健康情况"
+          className="flex h-[104px] flex-col rounded-[var(--radius)] bg-[var(--surface)] p-4 text-left"
+        >
           <p className="mono text-3xl font-semibold text-[var(--accent)]">
             {snapshot.spaces.length}
           </p>
           <p className="mt-1 text-sm font-medium">我的空间</p>
-          <p className="text-xs text-[var(--dim)]">
-            {snapshot.spaces.map((s) => s.name).join("、") || "暂无"}
+          <p className="line-clamp-2 text-xs leading-4 text-[var(--dim)]">
+            {snapshot.spaces.length === 0
+              ? "暂无"
+              : (() => {
+                  const hs = snapshot.spaces.map((sp) => spaceHealth(sp, Date.now()));
+                  const ok = hs.filter((h) => h.level === "green").length;
+                  const bad = hs.length - ok;
+                  return bad === 0
+                    ? "全部正常，点开看每个空间"
+                    : `${ok} 个正常 · ${bad} 个要注意，点开看`;
+                })()}
           </p>
-        </div>
+        </button>
       </div>
 
       {alerts.length === 0 ? (
@@ -513,7 +978,7 @@ function Overview({
             <CircleCheck size={16} /> 一切正常
           </p>
           <p className="mt-1 text-sm text-[var(--dim)]">
-            服务连接、定时任务最近运行、数据新鲜度都查过了没问题。检查于{" "}
+            服务连接、定时任务、每个空间的数据新旧都查过了，没问题。检查于{" "}
             <span className="mono">{fmtDateTime(snapshot.collectedAt)}</span>
             （数据采集时刻）
           </p>
@@ -529,7 +994,7 @@ function Overview({
               hasRed ? "text-red-700 dark:text-red-300" : "text-[var(--warn)]"
             }`}
           >
-            <TriangleAlert size={16} /> 需要注意（{alerts.length}）
+            <TriangleAlert size={16} /> 有 {alerts.length} 件事要注意
             <span className="text-xs font-normal text-[var(--dim)]">
               检查于 {fmtDateTime(snapshot.collectedAt)}
             </span>
@@ -621,7 +1086,7 @@ function PinnedSection({
   const empty = data.pins.length === 0 && data.customEntries.length === 0;
 
   return (
-    <Section id="sec-pinned" icon={<Pin size={18} />} title="我的置顶" aside="自己往里加">
+    <Section id="sec-pinned" icon={<Pin size={18} />} title="我的置顶" aside="自己往里加" hint="常用的东西钉在这里，下次打开一眼找到。">
       <div className="rounded-[var(--radius)] bg-[var(--surface)] p-4">
         {empty && (
           <p className="text-sm text-[var(--dim)]">
@@ -715,7 +1180,7 @@ function PinnedSection({
             <input
               {...FIELDS.addCustomEntry.title}
               aria-label="条目名字"
-              placeholder="名字，比如：重要文件核对单"
+              placeholder="名字，比如：升降桌下单核对单"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm"
@@ -805,6 +1270,7 @@ function ProjectsSection({
       id="sec-projects"
       icon={<Target size={18} />}
       title="项目与目标"
+      hint="正在推进的事，黄字是等你拍板或要注意的。"
       aside={`${snapshot.projects.length} 个`}
     >
       <div className="space-y-2.5">
@@ -812,7 +1278,7 @@ function ProjectsSection({
           <article
             key={p.slug}
             id={`item-project-${p.slug}`}
-            className="scroll-mt-4 rounded-[var(--radius)] bg-[var(--surface)] p-4"
+            className="scroll-mt-16 rounded-[var(--radius)] bg-[var(--surface)] p-4"
           >
             <div className="flex items-start gap-2">
               <h3 className="min-w-0 flex-1 text-base font-semibold">{p.title}</h3>
@@ -854,6 +1320,7 @@ function TasksSection({
       id="sec-tasks"
       icon={<AlarmClock size={18} />}
       title="定时任务"
+      hint="到点自动提醒或自动干活的安排，上次跑没跑成功写在每行下面。"
       aside={`另有 ${snapshot.systemTaskCount} 个系统任务未列出`}
     >
       <div className="rounded-[var(--radius)] bg-[var(--surface)] p-4">
@@ -865,7 +1332,7 @@ function TasksSection({
               <li
                 key={t.id}
                 id={`item-task-${t.id}`}
-                className="flex scroll-mt-4 items-start gap-2 py-2.5"
+                className="flex scroll-mt-16 items-start gap-2 py-2.5"
               >
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-medium">
@@ -888,17 +1355,16 @@ function TasksSection({
                         : "text-[var(--dim)]"
                     }`}
                   >
-                    最近运行：
                     {t.lastRunStatus === "success"
-                      ? `成功${t.lastRunAt ? `（${fmtDateTime(t.lastRunAt)}）` : ""}`
+                      ? `上次跑成功了${t.lastRunAt ? `（${fmtDateTime(t.lastRunAt)}）` : ""}`
                       : t.lastRunStatus === "failed"
-                        ? `失败${t.lastRunAt ? `（${fmtDateTime(t.lastRunAt)}）` : ""}${t.lastRunDetail ? ` — ${t.lastRunDetail}` : ""}`
+                        ? `上次跑失败了${t.lastRunAt ? `（${fmtDateTime(t.lastRunAt)}）` : ""}${t.lastRunDetail ? ` — ${t.lastRunDetail}` : ""}`
                         : t.lastRunStatus === "never" ||
                             (t.scheduleLabel.includes("一次性") &&
                               t.nextRun &&
                               new Date(t.nextRun).getTime() > Date.now())
-                          ? "尚未运行"
-                          : "未知（刷新后确认）"}
+                          ? "还没到时间，没跑过"
+                          : "上次跑没跑查不到，刷新后再看"}
                   </p>
                 </div>
                 <PinButton {...pinProps("task", t.id, t.title)} />
@@ -918,31 +1384,58 @@ function SpacesSection({
   snapshot: Snapshot;
   pinProps: PinPropsFn;
 }) {
+  const now = Date.now();
+  const healths = snapshot.spaces.map((sp) => spaceHealth(sp, now));
+  const okCount = healths.filter((h) => h.level === "green").length;
   return (
     <Section
       id="sec-spaces"
       icon={<LayoutGrid size={18} />}
       title="我的空间"
-      aside={`${snapshot.spaces.length} 个`}
+      aside={
+        snapshot.spaces.length
+          ? `${snapshot.spaces.length} 个 · ${okCount} 个正常`
+          : undefined
+      }
+      hint="绿灯是正常，黄灯是数据有点旧或还没查过，红灯是自动刷新失败了。"
     >
-      <div className="rounded-[var(--radius)] bg-[var(--surface)] p-4">
+      <div className="rounded-[var(--radius)] bg-[var(--surface)] px-4 py-1">
         {snapshot.spaces.length === 0 ? (
-          <p className="text-sm text-[var(--dim)]">暂无空间</p>
+          <p className="py-3 text-sm text-[var(--dim)]">暂无空间</p>
         ) : (
           <ul className="divide-y divide-[var(--border)]">
-            {snapshot.spaces.map((s) => (
-              <li
-                key={s.slug}
-                id={`item-space-${s.slug}`}
-                className="flex scroll-mt-4 items-center gap-2 py-2"
-              >
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-medium">{s.name}</p>
-                  <p className="mono text-xs text-[var(--dim)]">{s.slug}</p>
-                </div>
-                <PinButton {...pinProps("space", s.slug, s.name)} />
-              </li>
-            ))}
+            {snapshot.spaces.map((sp, i) => {
+              const h = healths[i] ?? spaceHealth(sp, now);
+              return (
+                <li
+                  key={sp.slug}
+                  id={`item-space-${sp.slug}`}
+                  className="flex min-h-[68px] scroll-mt-16 items-center gap-2.5 py-2.5"
+                >
+                  <HealthDot level={h.level} />
+                  <div className="min-w-0 flex-1">
+                    <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span className="text-sm font-semibold">{sp.name}</span>
+                      <span
+                        className={`rounded-full px-1.5 py-0.5 text-xs font-medium ${
+                          h.level === "red"
+                            ? "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300"
+                            : h.level === "yellow"
+                              ? "bg-[var(--warn-bg)] text-[var(--warn)]"
+                              : "bg-[var(--good-bg)] text-[var(--good)]"
+                        }`}
+                      >
+                        {h.label}
+                      </span>
+                    </p>
+                    <p className="mt-0.5 line-clamp-2 text-xs leading-5 text-[var(--dim)]">
+                      {h.detail}
+                    </p>
+                  </div>
+                  <PinButton {...pinProps("space", sp.slug, sp.name)} />
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>
@@ -1040,6 +1533,9 @@ const SKILL_META: Record<string, [string, CapabilityCategory]> = {
   "wearables-comms": ["智能眼镜通讯", "沟通与社交"],
   "wide-research": ["深度调研", "文档与办公"],
   "workout-planning": ["健身计划", "健康"],
+  "concat-video-editing": ["Concat 视频剪辑技能", "视频与媒体"],
+  "muse-video-prompt-skill": ["长视频技能", "视频与媒体"],
+  "ui-ux-pro-max": ["UI/UX 审美库", "系统与工具"],
 };
 
 const SERVICE_CATEGORY: Record<string, CapabilityCategory> = {
@@ -1052,7 +1548,6 @@ const SERVICE_CATEGORY: Record<string, CapabilityCategory> = {
   "Google 日历": "文档与办公",
 };
 
-// Per-space category overrides by slug; empty in the exported template.
 const SPACE_CATEGORY: Record<string, CapabilityCategory> = {};
 
 interface CapabilityItem {
@@ -1186,7 +1681,7 @@ function buildCapabilities(
     const target =
       byRefKey.get(entry.refKey) ??
       (entry.name ? byName.get(entry.name) : undefined) ??
-      // Registrations named like "<skill-name> 中文名"
+      // Registrations named like "muse-video-prompt-skill 长视频技能"
       // still merge into the skill item whose slug they contain.
       (entry.name
         ? items.find((i) => i.subName && entry.name?.includes(i.subName))
@@ -1323,19 +1818,19 @@ function EnableSwitch({
 function disabledHint(item: CapabilityItem): string {
   switch (item.origin) {
     case "系统自带":
-      return "软开关：Muse不再主动使用它，相关请求会先提醒你已停用；系统技能本身卸载不了。";
+      return "软开关：小弟不再主动使用它，相关请求会先提醒你已停用；系统技能本身卸载不了。";
     case "自定义技能":
       return item.disableExecutedAt
-        ? `已停用 · Muse已真正移走（${fmtDay(item.disableExecutedAt)}回写）`
-        : "已停用，待Muse在聊天中真正移走（移出 custom-skills 后回写完成）";
+        ? `已停用 · 小弟已真正移走（${fmtDay(item.disableExecutedAt)}回写）`
+        : "已停用，待小弟在聊天中真正移走（移出 custom-skills 后回写完成）";
     case "GitHub外装":
       return item.disableExecutedAt
-        ? `已停用 · Muse已真正停服务（${fmtDay(item.disableExecutedAt)}回写）`
-        : "已停用，待Muse在聊天中真正停服务（停掉后回写完成）";
+        ? `已停用 · 小弟已真正停服务（${fmtDay(item.disableExecutedAt)}回写）`
+        : "已停用，待小弟在聊天中真正停服务（停掉后回写完成）";
     case "已连接服务":
       return "卡片开关只是标记；真正断开请到 Muse 设置的已连接服务里操作。";
     case "我们建的空间":
-      return "已标记停用；空间本身还在，需要删除在聊天里跟Muse说。";
+      return "已标记停用；空间本身还在，需要删除在聊天里跟小弟说。";
   }
 }
 
@@ -1357,6 +1852,7 @@ function CapabilitySection({
   const [showAdd, setShowAdd] = useState(false);
   const [toggleError, setToggleError] = useState("");
   const [checkMessage, setCheckMessage] = useState("");
+  const [staleOnly, setStaleOnly] = useState(false);
 
   const toggleItem = useMutation({
     mutationFn: (args: { refKey: string; disabled: boolean }) =>
@@ -1417,6 +1913,9 @@ function CapabilitySection({
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return visible
+      .filter(
+        (c) => !staleOnly || c.staleDays !== null || c.useCount === 0,
+      )
       .filter((c) => category === "全部" || c.category === category)
       .filter((c) => origin === "全部" || c.origin === origin)
       .filter(
@@ -1435,7 +1934,7 @@ function CapabilitySection({
           STATUS_ORDER[a.status] - STATUS_ORDER[b.status] ||
           a.name.localeCompare(b.name, "zh-CN"),
       );
-  }, [visible, query, category, origin]);
+  }, [visible, query, category, origin, staleOnly]);
 
   const countBy = (
     source: CapabilityItem[],
@@ -1463,6 +1962,7 @@ function CapabilitySection({
       id="sec-capabilities"
       icon={<Blocks size={18} />}
       title="能力库"
+      hint="小弟会用的本事和工具都在这，用过几次、多久没用写在每行。"
       aside={
         showSystem
           ? `共 ${capabilities.length} 项 · GitHub 外装 ${externalCount} 项`
@@ -1487,9 +1987,47 @@ function CapabilitySection({
           }}
         />
       </div>
-      <p className="mb-2.5 text-xs text-[var(--dim)]">
-        按用途分八类，来历可筛选，每项和每类都能用开关停用。系统技能的开关是软开关（Muse不再主动使用，相关请求先提醒，卸载不了）；自定义技能/外装工具停用后卡片会标「待Muse真正移走/停服务」，Muse执行完回写；已连接服务真正断开要去设置里操作。状态有真实使用记录时按记录推导，没记录时是估算标注；GitHub 外装可检查更新，只提示、绝不自动更新。
-      </p>
+      {(() => {
+        const used = visible.filter((c) => c.useCount > 0);
+        const stale = visible.filter((c) => c.staleDays !== null && !c.disabled);
+        const noRecord = visible.filter((c) => c.useCount === 0);
+        return (
+          <div className="mb-2.5 flex min-h-[64px] flex-wrap items-center gap-x-4 gap-y-1 rounded-[var(--radius)] bg-[var(--surface)] px-4 py-2.5 text-sm">
+            <span>
+              用过 <strong className="mono">{used.length}</strong> 项
+            </span>
+            <span className={stale.length ? "font-medium text-[var(--warn)]" : ""}>
+              超过 90 天没用 <strong className="mono">{stale.length}</strong> 项
+            </span>
+            <span className="text-[var(--dim)]">
+              还没有使用记录 <strong className="mono">{noRecord.length}</strong> 项
+            </span>
+            <button
+              type="button"
+              aria-pressed={staleOnly}
+              onClick={() => setStaleOnly((v) => !v)}
+              className={`ml-auto rounded-full px-3 py-1 text-xs font-medium ${
+                staleOnly
+                  ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                  : "border border-[var(--border)] text-[var(--accent)]"
+              }`}
+            >
+              {staleOnly ? "看全部" : "只看久未用/没记录"}
+            </button>
+            <span className="w-full text-xs text-[var(--dim)]">
+              没记录不等于没用过——小弟用的时候会记一笔，记上了这里就准了。久未用的可以考虑停用，别让能力库越堆越多。
+            </span>
+          </div>
+        );
+      })()}
+      <details className="mb-2.5 rounded-[var(--radius)] bg-[var(--surface)] px-4 py-2.5">
+        <summary className="cursor-pointer text-sm font-medium">
+          开关和状态怎么算？点开看
+        </summary>
+        <p className="mt-1.5 text-xs leading-5 text-[var(--dim)]">
+          每项和每整类都能用开关停用。系统自带的开关是「软开关」：小弟不再主动用它，你开口要用到时会先提醒你已停用，它本身卸载不了。自定义技能和外装工具关掉后，卡片会标「待小弟真正移走/停服务」，小弟在聊天里执行完会回写。已连接服务真正断开要去设置里操作。状态有真实使用记录时按记录算（用过几次、最近哪天），没记录时标「估算」。外装工具可以检查有没有新版本，只提示，绝不自动更新。
+        </p>
+      </details>
       {toggleError && (
         <p role="alert" className="mb-2.5 text-sm text-red-500">
           没保存成功：{toggleError}
@@ -1602,6 +2140,7 @@ function CapabilitySection({
                 setQuery("");
                 setCategory("全部");
                 setOrigin("全部");
+                setStaleOnly(false);
               }}
               className="text-[var(--accent)]"
             >
@@ -1660,7 +2199,7 @@ function CapabilitySection({
                           ? `item-skill-${item.pin.refKey}`
                           : `item-cap-${item.refKey}`
                       }
-                      className="scroll-mt-4 py-2.5"
+                      className="scroll-mt-16 py-2.5"
                     >
                       <div className="flex items-start gap-1.5">
                         <div
@@ -1701,7 +2240,17 @@ function CapabilitySection({
                             )}
                             {item.staleDays !== null && !item.disabled && (
                               <span className="rounded-full bg-[var(--warn-bg)] px-1.5 py-0.5 text-xs font-medium text-[var(--warn)]">
-                                {item.staleDays} 天未用
+                                {item.staleDays} 天没用了
+                              </span>
+                            )}
+                            {item.useCount === 0 && item.staleDays === null && (
+                              <span className="rounded-full border border-[var(--border)] px-1.5 py-0.5 text-xs text-[var(--dim)]">
+                                还没有使用记录
+                              </span>
+                            )}
+                            {item.useCount > 0 && item.staleDays === null && (
+                              <span className="rounded-full bg-[var(--good-bg)] px-1.5 py-0.5 text-xs font-medium text-[var(--good)]">
+                                用过 {item.useCount} 次
                               </span>
                             )}
                             {item.connection && (
@@ -1720,7 +2269,7 @@ function CapabilitySection({
                             )}
                           </p>
                           {item.description && (
-                            <p className="mt-0.5 text-xs text-[var(--dim)]">
+                            <p className="mt-0.5 line-clamp-2 text-xs leading-5 text-[var(--dim)]">
                               {item.description}
                             </p>
                           )}
@@ -1748,8 +2297,8 @@ function CapabilitySection({
                           <p className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-[var(--dim)]">
                             <span>
                               {item.useCount > 0
-                                ? `最近使用 ${fmtDay(item.lastUsedAt)} · 用过 ${item.useCount} 次`
-                                : "暂无使用记录"}
+                                ? `最近一次用是 ${fmtDay(item.lastUsedAt)}，一共用过 ${item.useCount} 次`
+                                : "还没有使用记录，用一次就会记上"}
                             </span>
                             {item.origin === "GitHub外装" && item.sourceUrl && (
                               <>
@@ -1783,7 +2332,7 @@ function CapabilitySection({
                             )}
                           </p>
                           {item.note && (
-                            <p className="mt-0.5 text-xs text-[var(--dim)]">{item.note}</p>
+                            <p className="mt-0.5 line-clamp-2 text-xs leading-5 text-[var(--dim)]">{item.note}</p>
                           )}
                           {(item.disabled || item.categoryDisabled) && (
                             <p className="mt-0.5 text-xs text-[var(--warn)]">
@@ -1929,13 +2478,13 @@ function CapabilityForm({
           id="cap-name"
           {...FIELDS.upsertCapability.fields.name}
           aria-label="能力名称"
-          placeholder="比如：某个外装工具"
+          placeholder="比如：Concat 视频编辑器"
           value={name}
           onChange={(e) => setName(e.target.value)}
           className={inputClass}
         />
       </div>
-      <div className="grid grid-cols-3 gap-2">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
         <div>
           <label htmlFor="cap-category" className={labelClass}>
             用途分类
@@ -2005,7 +2554,7 @@ function CapabilityForm({
           className={inputClass}
         />
       </div>
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         <div>
           <label htmlFor="cap-date" className={labelClass}>
             安装/连接日期
@@ -2131,6 +2680,8 @@ function DirsSection({
       id="sec-dirs"
       icon={<FolderOpen size={18} />}
       title="工作区文件"
+      hint="小弟电脑里各文件夹占多大，点一行看里面最大的文件。"
+      
       aside={`${fmtBytes(snapshot.workspaceTotalBytes)} · ${snapshot.workspaceFileCount.toLocaleString("zh-CN")} 个文件（不含 node_modules 等缓存）`}
     >
       <div className="rounded-[var(--radius)] bg-[var(--surface)] p-4">
@@ -2138,7 +2689,7 @@ function DirsSection({
           {snapshot.dirs.map((d) => {
             const open = expanded === d.name;
             return (
-              <li key={d.name} id={`item-dir-${d.name}`} className="scroll-mt-4 py-2.5">
+              <li key={d.name} id={`item-dir-${d.name}`} className="scroll-mt-16 py-2.5">
                 <div className="flex items-start gap-2">
                   <button
                     type="button"
@@ -2210,14 +2761,14 @@ function ServicesSection({
   pinProps: PinPropsFn;
 }) {
   return (
-    <Section id="sec-services" icon={<Plug size={18} />} title="已连接服务">
+    <Section id="sec-services" icon={<Plug size={18} />} title="已连接服务" hint="绿点是连着能用，灰点是没连，黄点是这次没查清。">
       <div className="rounded-[var(--radius)] bg-[var(--surface)] p-4">
         <ul className="divide-y divide-[var(--border)]">
           {snapshot.services.map((s) => (
             <li
               key={s.name}
               id={`item-service-${s.name}`}
-              className="flex scroll-mt-4 items-start gap-2 py-2.5"
+              className="flex scroll-mt-16 items-start gap-2 py-2.5"
             >
               <span
                 aria-hidden
@@ -2270,12 +2821,14 @@ function MemorySection({ snapshot }: { snapshot: Snapshot }) {
       id="sec-memory"
       icon={<Brain size={18} />}
       title="记忆概览"
+      hint="小弟记住了多少事，只看数量，不在这里铺正文。"
+      
       aside={m.lastUpdated ? `长期记忆更新于 ${fmtDateTime(m.lastUpdated)}` : undefined}
     >
       <div className="grid grid-cols-2 gap-2.5">
         {stats.map(([value, label]) => (
-          <div key={label} className="rounded-[var(--radius)] bg-[var(--surface)] p-4">
-            <p className="mono text-2xl font-semibold text-[var(--accent)]">{value}</p>
+          <div key={label} className="flex h-[92px] flex-col rounded-[var(--radius)] bg-[var(--surface)] p-4">
+            <p className="mono truncate text-2xl font-semibold text-[var(--accent)]">{value}</p>
             <p className="mt-1 text-sm text-[var(--dim)]">{label}</p>
           </div>
         ))}

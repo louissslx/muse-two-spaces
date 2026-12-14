@@ -1,11 +1,14 @@
 # Muse 仪表盘 · 源码包
 
-一个 Muse TypeScript 空间（web artifact）：把目标/项目、定时任务、技能、文件目录、已连接服务、记忆概况和「能力库」收进一个管控中心。中文界面，手机优先，明暗双模式。
+一个 Muse TypeScript 空间（web artifact）：把目标/项目、定时任务、技能、文件目录、已连接服务、记忆概况、额度卡和「能力库」收进一个管控中心。中文界面，手机优先，明暗双模式。
 
 本包是**清理过的模板源码**：不含任何人的目标、任务、文件清单、能力库记录、服务状态、账号或凭据；能力库种子为空，快照由新用户自己的 Muse 首次刷新时采集。
 
 ## 功能一览
 
+- **额度卡（多账号）**：Muse 周额度 + GitHub 编译额度每账号一行（进度条、状态色、查询时间、数据旧标旧、固定行高防跳版）；估算数明确标「估算·非官方账单数」；`saveQuota` 供主对话/定时刷新写入，结构见 server schema（GitHub 部分 snake_case 原样）。
+- **空间健康灯**：每个空间绿/黄/红灯——数据最近更新时间 + 自己的定时刷新任务上次跑没跑成功；红=刷新失败，黄=还没查过/没跑过/数据超 30 天。
+- **能力库使用频率**：顶部汇总用过/超过 90 天没用/还没有使用记录，可只看久未用/没记录；每项标用过几次、多久没用。
 - **概览与健康告警**：项目/任务/技能/服务/文件计数；「需要注意」由真实检查生成——应连接服务断开（红）/状态未知（黄）、任务最近运行失败、数据过期（>26 小时黄、>48 小时红）或刷新失败、项目待决事项、能力可更新、待真停用、90 天未用；全正常显示「一切正常 + 检查时间」。
 - **项目/目标、定时任务、文件、已连接服务、记忆概况**：来自状态快照（见下）。记忆只报概况（条目数、日记篇数等），不展示正文。未连接服务如实标注，不编造未读数。
 - **置顶与自加条目**：任意项目/技能/目录/服务/任务/空间可置顶；用户可手加条目（名字+备注+链接）。独立表持久保存，刷新不覆盖。
@@ -24,7 +27,7 @@ client/index.html         入口页
 client/build.mjs          SDK 客户端打包
 server/src/actions.ts     全部服务端 action + 快照 schema + 刷新指令 + 能力库种子（空）
 server/src/schema.ts      Drizzle 表定义
-drizzle/0001–0006_*.sql   迁移（按序应用；0001 是脚手架表，0002 起是本空间的表）
+drizzle/0001–0007_*.sql   迁移（按序应用；0001 是脚手架表，0002 起是本空间的表）
 space.json / package.json 空间元数据与依赖（@hatch/space-sdk、lucide-react 由 Muse 平台提供）
 ```
 
@@ -38,8 +41,9 @@ space.json / package.json 空间元数据与依赖（@hatch/space-sdk、lucide-r
 | `capability_entries` | 能力库登记与覆盖：分类/来历/说明/来源链接/安装日期/版本/状态/备注、停用开关与联动时间、使用记录（last_used_at/use_count）、更新检查结果 |
 | `capability_category_states` | 整类停用开关 |
 | `capability_display_prefs` | 是否显示系统自带（单行，默认隐藏） |
+| `quota_state` | 额度卡单行（Muse + GitHub 多账号 JSON，`saveQuota` 写入，与快照分离互不冲） |
 
-快照 payload 字段（`saveSnapshot` 的 schema 为准）：`projects / tasks / skills / dirs / services / spaces / memory / workspaceTotalBytes / workspaceFileCount / systemTaskCount / collectedAt`。服务状态三态：`connected / not_connected / unknown`；任务含最近运行健康字段 `lastRunStatus / lastRunAt / lastRunDetail`。
+快照 payload 字段（`saveSnapshot` 的 schema 为准）：`projects / tasks / skills / dirs / services / spaces / memory / workspaceTotalBytes / workspaceFileCount / systemTaskCount / collectedAt`。服务状态三态：`connected / not_connected / unknown`；任务含最近运行健康字段 `lastRunStatus / lastRunAt / lastRunDetail`；空间含健康灯字段 `dataUpdatedAt / taskLabel / taskStatus / taskLastRunAt / healthNote`（可选，旧快照无字段时页面标「还没查过」）。
 
 ## 数据怎么来：快照刷新
 
