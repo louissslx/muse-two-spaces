@@ -1,0 +1,1 @@
+ALTER TABLE env_preference ADD COLUMN notify_failed INTEGER NOT NULL DEFAULT 0;
