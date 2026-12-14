@@ -102,8 +102,43 @@ const stateResponse = z.object({
     }),
   ),
   thresholdBytes: z.number(),
+  growthThresholdBytes: z.number(),
+  dirThresholdBytes: z.number(),
   cleanableBytes: z.number(),
   overThreshold: z.boolean(),
+  // Plain-language alerts computed from the real latest scan + the previous
+  // snapshot: over the cleanable line, a single folder over its line, a
+  // surge vs the previous scan, stale data, long-stored trash.
+  alerts: z.array(
+    z.object({
+      level: z.enum(["warn", "info"]),
+      title: z.string(),
+      detail: z.string(),
+    }),
+  ),
+  // Cleanup ledger: every item ever moved to trash, with its current state
+  // (still recoverable / restored / truly deleted = space actually saved).
+  ledger: z.array(
+    z.object({
+      id: z.number(),
+      name: z.string(),
+      displayPath: z.string(),
+      kind: z.enum(["file", "dir"]),
+      category: z.string(),
+      size: z.number(),
+      status: z.enum(["in_trash", "restored", "purged"]),
+      trashedAtMs: z.number(),
+      resolvedAtMs: z.number().nullable(),
+    }),
+  ),
+  ledgerSummary: z.object({
+    purgedBytes: z.number(),
+    purgedCount: z.number(),
+    inTrashBytes: z.number(),
+    inTrashCount: z.number(),
+    restoredBytes: z.number(),
+    restoredCount: z.number(),
+  }),
   trash: z.array(
     z.object({
       id: z.number(),
@@ -142,6 +177,19 @@ const stateResponse = z.object({
 });
 
 const DEFAULT_THRESHOLD_BYTES = 500 * 1024 * 1024;
+// Surge line: total occupancy up more than this since the previous scan.
+// Single-folder line: one top folder bigger than this gets called out.
+const DEFAULT_GROWTH_THRESHOLD_BYTES = 100 * 1024 * 1024;
+const DEFAULT_DIR_THRESHOLD_BYTES = 1024 * 1024 * 1024;
+const STALE_SCAN_MS = 7 * 24 * 60 * 60 * 1000;
+
+function fmtBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024 * 1024)
+    return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+  if (bytes >= 1024 * 1024) return `${Math.round(bytes / 1024 / 1024)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${bytes} B`;
+}
 
 function parseTopDirs(json: string): { name: string; displayPath: string; size: number }[] {
   try {
@@ -159,15 +207,23 @@ function parseTopDirs(json: string): { name: string; displayPath: string; size: 
   }
 }
 
-async function loadThreshold(ctx: Ctx): Promise<number> {
+async function loadSettingBytes(
+  ctx: Ctx,
+  key: string,
+  fallback: number,
+): Promise<number> {
   const db = ctx.db<typeof schema>();
   const [row] = await db
     .select()
     .from(schema.settings)
-    .where(eq(schema.settings.key, "thresholdBytes"))
+    .where(eq(schema.settings.key, key))
     .limit(1);
   const value = row ? Number(row.value) : NaN;
-  return Number.isFinite(value) && value > 0 ? value : DEFAULT_THRESHOLD_BYTES;
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+async function loadThreshold(ctx: Ctx): Promise<number> {
+  return loadSettingBytes(ctx, "thresholdBytes", DEFAULT_THRESHOLD_BYTES);
 }
 
 async function loadState(ctx: Ctx): Promise<z.infer<typeof stateResponse>> {
@@ -237,6 +293,15 @@ async function loadState(ctx: Ctx): Promise<z.infer<typeof stateResponse>> {
     .select()
     .from(schema.trashItems)
     .where(eq(schema.trashItems.status, "purged"));
+  const ledgerRows = await db
+    .select()
+    .from(schema.trashItems)
+    .orderBy(desc(schema.trashItems.trashedAt))
+    .limit(200);
+  const restoredRows = await db
+    .select()
+    .from(schema.trashItems)
+    .where(eq(schema.trashItems.status, "restored"));
   const logRows = await db
     .select()
     .from(schema.cleanupLog)
@@ -248,7 +313,87 @@ async function loadState(ctx: Ctx): Promise<z.infer<typeof stateResponse>> {
     .orderBy(desc(schema.scanRuns.id))
     .limit(30);
   const thresholdBytes = await loadThreshold(ctx);
+  const growthThresholdBytes = await loadSettingBytes(
+    ctx,
+    "growthThresholdBytes",
+    DEFAULT_GROWTH_THRESHOLD_BYTES,
+  );
+  const dirThresholdBytes = await loadSettingBytes(
+    ctx,
+    "dirThresholdBytes",
+    DEFAULT_DIR_THRESHOLD_BYTES,
+  );
   const cleanableBytes = run ? run.greenBytes + run.yellowBytes : 0;
+
+  // Alerts from real scan data only. Surge needs two snapshots; with fewer,
+  // no surge claim is made (the UI says data is still accumulating).
+  const alerts: { level: "warn" | "info"; title: string; detail: string }[] = [];
+  if (run) {
+    const scannedAtMs = run.scannedAt.getTime();
+    if (cleanableBytes > thresholdBytes) {
+      alerts.push({
+        level: "warn",
+        title: "能清的东西有点多了",
+        detail: `现在能清 ${fmtBytes(cleanableBytes)}，超过了你定的提醒线 ${fmtBytes(thresholdBytes)}。往下勾选就能清，先进回收站，还能反悔。`,
+      });
+    }
+    const bigDirs = parseTopDirs(run.topDirs).filter(
+      (d) => d.size > dirThresholdBytes,
+    );
+    if (bigDirs.length > 0) {
+      const top = bigDirs[0]!;
+      alerts.push({
+        level: "warn",
+        title: `有个文件夹特别大：${top.displayPath}`,
+        detail:
+          `它占了 ${fmtBytes(top.size)}，超过单文件夹提醒线 ${fmtBytes(dirThresholdBytes)}` +
+          (bigDirs.length > 1 ? `；另外还有 ${bigDirs.length - 1} 个文件夹也超线。` : "。") +
+          "大文件榜里能看到里面最大的文件。",
+      });
+    }
+    const snapshots = trendRows.filter((r) => r.totalBytes > 0);
+    const latest = snapshots[0];
+    const previous = snapshots[1];
+    if (latest && previous && latest.id === run.id) {
+      const delta = latest.totalBytes - previous.totalBytes;
+      if (delta > growthThresholdBytes) {
+        const before = new Map(
+          parseTopDirs(previous.topDirs).map((d) => [d.displayPath, d.size]),
+        );
+        const fastest = parseTopDirs(latest.topDirs)
+          .map((d) => ({ ...d, delta: d.size - (before.get(d.displayPath) ?? 0) }))
+          .sort((a, b) => b.delta - a.delta)[0];
+        alerts.push({
+          level: "warn",
+          title: "占用涨得有点快",
+          detail:
+            `比上次扫描多了 ${fmtBytes(delta)}（你定的暴涨线是 ${fmtBytes(growthThresholdBytes)}），现在总占用 ${fmtBytes(latest.totalBytes)}。` +
+            (fastest && fastest.delta > 0
+              ? `涨得最快的是 ${fastest.displayPath}，多了 ${fmtBytes(fastest.delta)}。`
+              : ""),
+        });
+      }
+    }
+    if (Date.now() - scannedAtMs > STALE_SCAN_MS) {
+      const days = Math.floor((Date.now() - scannedAtMs) / (24 * 60 * 60 * 1000));
+      alerts.push({
+        level: "info",
+        title: "下面的数字有点旧了",
+        detail: `上次扫描是 ${days} 天前，文件可能已经变了。点右上角「重新扫描」看最新的。`,
+      });
+    }
+  }
+  const staleTrash = trashRows.filter(
+    (r) => Date.now() - r.trashedAt.getTime() > 30 * 24 * 60 * 60 * 1000,
+  );
+  if (staleTrash.length > 0) {
+    alerts.push({
+      level: "info",
+      title: "回收站里有放了很久的东西",
+      detail: `${staleTrash.length} 项在回收站放超过 30 天了，占 ${fmtBytes(staleTrash.reduce((s, r) => s + r.size, 0))}。确定不要了，可以去回收站彻底删除，空间才真省下来。`,
+    });
+  }
+
   return {
     scan,
     trend: trendRows
@@ -261,8 +406,30 @@ async function loadState(ctx: Ctx): Promise<z.infer<typeof stateResponse>> {
         topDirs: parseTopDirs(r.topDirs),
       })),
     thresholdBytes,
+    growthThresholdBytes,
+    dirThresholdBytes,
     cleanableBytes,
     overThreshold: Boolean(run) && cleanableBytes > thresholdBytes,
+    alerts,
+    ledger: ledgerRows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      displayPath: r.displayPath,
+      kind: r.kind,
+      category: r.category,
+      size: r.size,
+      status: r.status,
+      trashedAtMs: r.trashedAt.getTime(),
+      resolvedAtMs: r.resolvedAt ? r.resolvedAt.getTime() : null,
+    })),
+    ledgerSummary: {
+      purgedBytes: purged.reduce((sum, r) => sum + r.size, 0),
+      purgedCount: purged.length,
+      inTrashBytes: trashRows.reduce((sum, r) => sum + r.size, 0),
+      inTrashCount: trashRows.length,
+      restoredBytes: restoredRows.reduce((sum, r) => sum + r.size, 0),
+      restoredCount: restoredRows.length,
+    },
     trash: trashRows.map((r) => ({
       id: r.id,
       name: r.name,
@@ -610,27 +777,56 @@ export const Actions = {
 
   setThreshold: defineAction({
     description:
-      "Sets the cleanable-space reminder threshold in MB (default 500). The weekly scheduled check only reminds the user when cleanable space exceeds it; it never deletes anything.",
-    request: z.object({ thresholdMB: z.number().int().min(50).max(102400) }),
-    response: z.object({ ok: z.boolean(), thresholdBytes: z.number() }),
+      "Sets the reminder lines in MB: cleanable-space line (default 500), surge line vs the previous scan (default 100), and single-folder line (default 1024). The weekly scheduled check only reminds the user when a line is crossed; it never deletes anything.",
+    request: z.object({
+      thresholdMB: z.number().int().min(50).max(102400),
+      growthMB: z.number().int().min(10).max(102400).optional(),
+      dirMB: z.number().int().min(100).max(102400).optional(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      thresholdBytes: z.number(),
+      growthThresholdBytes: z.number(),
+      dirThresholdBytes: z.number(),
+    }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
+      const save = async (key: string, bytes: number) => {
+        await db
+          .insert(schema.settings)
+          .values({ key, value: String(bytes) })
+          .onConflictDoUpdate({
+            target: schema.settings.key,
+            set: { value: String(bytes) },
+          });
+      };
       const thresholdBytes = args.thresholdMB * 1024 * 1024;
-      await db
-        .insert(schema.settings)
-        .values({ key: "thresholdBytes", value: String(thresholdBytes) })
-        .onConflictDoUpdate({
-          target: schema.settings.key,
-          set: { value: String(thresholdBytes) },
-        });
+      await save("thresholdBytes", thresholdBytes);
+      if (args.growthMB !== undefined)
+        await save("growthThresholdBytes", args.growthMB * 1024 * 1024);
+      if (args.dirMB !== undefined)
+        await save("dirThresholdBytes", args.dirMB * 1024 * 1024);
       ctx.invalidateQueries();
-      return { ok: true, thresholdBytes };
+      return {
+        ok: true,
+        thresholdBytes,
+        growthThresholdBytes: await loadSettingBytes(
+          ctx,
+          "growthThresholdBytes",
+          DEFAULT_GROWTH_THRESHOLD_BYTES,
+        ),
+        dirThresholdBytes: await loadSettingBytes(
+          ctx,
+          "dirThresholdBytes",
+          DEFAULT_DIR_THRESHOLD_BYTES,
+        ),
+      };
     },
   }),
 
   scheduledScanCheck: defineAction({
     description:
-      "For the weekly scheduled task: runs a read-only scan and reports whether cleanable space exceeds the reminder threshold (shouldRemind). Reminder only; never deletes anything. If pending is true, the scan is running in the background — check getState shortly after for the final numbers.",
+      "For the weekly scheduled task: runs a read-only scan and reports whether any reminder line is crossed — cleanable space, a single huge folder, or a surge vs the previous scan (shouldRemind, with plain-language alerts). Reminder only; never deletes anything. If pending is true, the scan is running in the background — check getState shortly after for the final numbers.",
     request: z.object({}),
     response: z.object({
       pending: z.boolean(),
@@ -641,6 +837,7 @@ export const Actions = {
       overThreshold: z.boolean(),
       shouldRemind: z.boolean(),
       dupWastedBytes: z.number(),
+      alerts: z.array(z.string()),
       summary: z.string(),
     }),
     privileged: [Contracts.scan],
@@ -651,7 +848,8 @@ export const Actions = {
         bytes >= 1024 * 1024 * 1024
           ? `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`
           : `${Math.round(bytes / 1024 / 1024)} MB`;
-      const over = !pending && state.overThreshold;
+      const warnAlerts = state.alerts.filter((a) => a.level === "warn");
+      const over = !pending && warnAlerts.length > 0;
       return {
         pending,
         scannedAtMs: state.scan ? state.scan.scannedAtMs : null,
@@ -661,11 +859,12 @@ export const Actions = {
         overThreshold: state.overThreshold,
         shouldRemind: over,
         dupWastedBytes: state.scan ? state.scan.dupWastedBytes : 0,
+        alerts: warnAlerts.map((a) => `${a.title}：${a.detail}`),
         summary: pending
           ? "扫描已在后台进行，完成后查看空间清理空间的最新结果再判断是否提醒。"
           : over
-            ? `可清理量 ${fmt(state.cleanableBytes)} 已超过提醒阈值 ${fmt(state.thresholdBytes)}，建议打开「空间清理」勾选清理（重复副本可省 ${fmt(state.scan?.dupWastedBytes ?? 0)}）。`
-            : `可清理量 ${fmt(state.cleanableBytes)}，未超过提醒阈值 ${fmt(state.thresholdBytes)}，无需提醒。`,
+            ? `${warnAlerts.map((a) => a.title).join("；")}。能清 ${fmt(state.cleanableBytes)}（提醒线 ${fmt(state.thresholdBytes)}），重复文件可省 ${fmt(state.scan?.dupWastedBytes ?? 0)}。建议打开「空间清理」看提醒、勾选清理。`
+            : `能清 ${fmt(state.cleanableBytes)}，没超过提醒线 ${fmt(state.thresholdBytes)}，占用也没暴涨，无需提醒。`,
       };
     },
   }),

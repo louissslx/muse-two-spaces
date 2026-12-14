@@ -14,18 +14,18 @@ const TIER_META: Record<
   { label: string; desc: string; color: string }
 > = {
   green: {
-    label: "无风险清理",
-    desc: "纯缓存和可重建内容，勾上就能清",
+    label: "放心清",
+    desc: "缓存之类，删了会自动重新生成，勾上就能清",
     color: "var(--green)",
   },
   yellow: {
-    label: "谨慎清理",
-    desc: "逐个点开预览，确认不要了再勾选",
+    label: "先看再决定",
+    desc: "可能是你要留的东西，点开看过、确认不要了再勾",
     color: "var(--amber)",
   },
   red: {
-    label: "大文件 Top 40",
-    desc: "只展示、不默认勾选，预览确认后才能选",
+    label: "最大的文件",
+    desc: "占地方的大块头，先看过才能勾",
     color: "var(--red)",
   },
 };
@@ -57,7 +57,21 @@ function fmtDateTime(ms: number): string {
   ).padStart(2, "0")}`;
 }
 
+function fmtAgo(ms: number): string {
+  const diff = Date.now() - ms;
+  if (diff < 60 * 60 * 1000) return "刚刚";
+  if (diff < 24 * 60 * 60 * 1000) return `${Math.floor(diff / 3600000)} 小时前`;
+  const days = Math.floor(diff / (24 * 60 * 60 * 1000));
+  return days <= 30 ? `${days} 天前` : fmtDate(ms);
+}
+
+function parentDir(displayPath: string): string {
+  const idx = displayPath.lastIndexOf("/");
+  return idx > 0 ? displayPath.slice(0, idx) : displayPath;
+}
+
 type Tab = "clean" | "trash" | "log";
+type LedgerFilter = "all" | "purged" | "in_trash" | "restored";
 type ConfirmKind = "trash" | "restore" | "purge" | null;
 
 export function App() {
@@ -80,8 +94,14 @@ export function App() {
   const [notice, setNotice] = useState("");
   const [confirm, setConfirm] = useState<ConfirmKind>(null);
   const [purgeAck, setPurgeAck] = useState(false);
-  const [thresholdInput, setThresholdInput] = useState<string | null>(null);
+  const [lineInputs, setLineInputs] = useState<{
+    clean: string | null;
+    growth: string | null;
+    dir: string | null;
+  }>({ clean: null, growth: null, dir: null });
   const [thresholdError, setThresholdError] = useState("");
+  const [ledgerFilter, setLedgerFilter] = useState<LedgerFilter>("all");
+  const [bigShowAll, setBigShowAll] = useState(false);
   const [preview, setPreview] = useState<{
     title: string;
     subtitle: string;
@@ -99,8 +119,8 @@ export function App() {
       setSelected(new Set());
       setNotice(
         result.ops.some((op) => op.kind === "scan" && op.status === "pending")
-          ? "已交给 Muse 在后台扫描工作区，完成后会自动刷新。扫描是只读的。"
-          : "扫描完成。扫描是只读的，没有删除任何东西。",
+          ? "正在后台帮你扫描，扫完页面会自动更新。扫描只看不动，不会删任何东西。"
+          : "扫描完成。只看不动，没有删除任何东西。",
       );
     },
     onError: (e) => setNotice(`扫描失败：${e instanceof Error ? e.message : "未知错误"}`),
@@ -135,7 +155,7 @@ export function App() {
         continue;
       }
       if (op.kind === "scan") {
-        setNotice("后台扫描完成。扫描是只读的，没有删除任何东西。");
+        setNotice("后台扫描完成。只看不动，没有删除任何东西。");
       } else if (op.kind === "preview") {
         const previewData = result.preview as Preview | undefined;
         if (previewData)
@@ -157,11 +177,12 @@ export function App() {
   }, [state.data]);
 
   const setThreshold = useMutation({
-    mutationFn: (thresholdMB: number) => api.setThreshold({ thresholdMB }),
+    mutationFn: (args: { thresholdMB: number; growthMB: number; dirMB: number }) =>
+      api.setThreshold(args),
     onSuccess: () => {
-      setThresholdInput(null);
+      setLineInputs({ clean: null, growth: null, dir: null });
       setThresholdError("");
-      setNotice("提醒阈值已保存。每周自动扫描后，超过阈值才会提醒你；只提醒，绝不自动删除。");
+      setNotice("提醒线已保存。超过线会在这里提醒你，每周自动扫描后也会提醒；只提醒，绝不自动删除。");
     },
     onError: (e) =>
       setThresholdError(`保存失败：${e instanceof Error ? e.message : "未知错误"}`),
@@ -175,7 +196,7 @@ export function App() {
         p ? { ...p, data: result.preview, opId: result.opId } : p,
       ),
     onError: (e) =>
-      setNotice(`预览失败：${e instanceof Error ? e.message : "未知错误"}`),
+      setNotice(`没打开成功：${e instanceof Error ? e.message : "未知错误"}`),
     onSettled: invalidate,
   });
   const previewTrash = useMutation({
@@ -185,12 +206,12 @@ export function App() {
         p ? { ...p, data: result.preview, opId: result.opId } : p,
       ),
     onError: (e) =>
-      setNotice(`预览失败：${e instanceof Error ? e.message : "未知错误"}`),
+      setNotice(`没打开成功：${e instanceof Error ? e.message : "未知错误"}`),
   });
 
   const afterOp = (verb: string) => (r: ApiResponse<typeof api, "moveToTrash">) => {
     if (r.pending) {
-      setNotice("已交给 Muse 在后台处理，完成后会自动刷新。");
+      setNotice("正在后台处理，完成后页面会自动更新。");
       setConfirm(null);
       setPurgeAck(false);
       return;
@@ -309,10 +330,29 @@ export function App() {
   }, [items, search, bigOnly]);
 
   if (state.isPending) {
+    // Skeleton with the same heights as the real header/hero/cards, so the
+    // page does not jump when data arrives.
     return (
-      <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
+      <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]" aria-busy="true">
         <SafeAreaTopScrim backgroundColor="var(--bg)" />
-        <p className="px-4 py-16 text-center text-[var(--dim)]">加载中…</p>
+        <main className="mx-auto w-full max-w-3xl px-4 pb-32">
+          <div className="flex items-center gap-2 pt-3">
+            <div className="h-10 flex-1 animate-pulse rounded-full bg-[var(--surface-alt)]" />
+            <div className="h-10 w-24 shrink-0 animate-pulse rounded-full bg-[var(--surface-alt)]" />
+          </div>
+          <div className="pt-4">
+            <div className="h-5 w-32 animate-pulse rounded bg-[var(--surface-alt)]" />
+            <div className="mt-2 h-14 w-56 animate-pulse rounded bg-[var(--surface-alt)]" />
+            <div className="mt-2 h-4 w-64 animate-pulse rounded bg-[var(--surface-alt)]" />
+            <div className="mt-4 h-3 animate-pulse rounded-full bg-[var(--surface-alt)]" />
+            <div className="mt-3 grid grid-cols-3 gap-2">
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="h-[104px] animate-pulse rounded-[var(--radius)] bg-[var(--surface)]" />
+              ))}
+            </div>
+          </div>
+          <p className="mt-6 text-center text-sm text-[var(--dim)]">正在读上次扫描的结果…</p>
+        </main>
       </div>
     );
   }
@@ -380,7 +420,7 @@ export function App() {
                 [
                   ["clean", "清理"],
                   ["trash", `回收站${data.trash.length ? ` (${data.trash.length})` : ""}`],
-                  ["log", "记录"],
+                  ["log", "清理账本"],
                 ] as [Tab, string][]
               ).map(([key, label]) => (
                 <button
@@ -413,7 +453,7 @@ export function App() {
         {notice && (
           <div
             role="status"
-            className="mt-2 flex items-start gap-2 rounded-[var(--radius)] bg-[var(--surface)] px-3 py-2.5 text-sm"
+            className="fixed inset-x-4 bottom-24 z-40 mx-auto flex max-w-3xl items-start gap-2 rounded-[var(--radius)] bg-[var(--surface)] px-3 py-2.5 text-sm shadow-[0_8px_32px_rgba(0,0,0,0.28)]"
           >
             <span className="flex-1">{notice}</span>
             <button
@@ -432,10 +472,10 @@ export function App() {
             {!scanData ? (
               <section className="py-16 text-center">
                 <p className="text-lg font-medium">
-                  {scanPending ? "Muse 正在后台扫描工作区…" : "还没扫描过"}
+                  {scanPending ? "正在帮你扫描…" : "还没扫描过"}
                 </p>
                 <p className="mx-auto mt-2 max-w-sm text-sm text-[var(--dim)]">
-                  扫描是只读的，只统计哪些能清、按风险分三档，不会自动删除任何东西。
+                  扫描只看不动：统计哪些能清、分成三类给你看，不会自动删除任何东西。
                 </p>
                 {!scanPending && (
                   <button
@@ -449,16 +489,29 @@ export function App() {
               </section>
             ) : (
               <>
-                {/* Hero */}
-                <section className="pt-4">
-                  <p className="text-sm text-[var(--dim)]">可清理总量</p>
-                  <p className="mt-1 font-mono text-5xl font-bold tracking-tight">
+                {/* Hero: one plain conclusion first */}
+                <section className="min-h-[232px] pt-4">
+                  <p className="text-sm text-[var(--dim)]">现在能清出这么多</p>
+                  <p className="mt-1 font-mono text-5xl font-bold tracking-tight tabular-nums">
                     {fmtSize(cleanable)}
                   </p>
-                  <p className="mt-1 text-xs text-[var(--dim)]">
-                    上次扫描 {fmtDateTime(scanData.scannedAtMs)}
-                    {scanData.mode === "agent" ? " · 由 Muse 后台扫描" : ""}
-                    {scanData.truncatedNote ? ` · ${scanData.truncatedNote}` : ""}
+                  <p className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-[var(--dim)]">
+                    <span>
+                      {fmtDateTime(scanData.scannedAtMs)} 扫描的（{fmtAgo(scanData.scannedAtMs)}）
+                      {scanData.totalBytes > 0
+                        ? ` · 一共占了 ${fmtSize(scanData.totalBytes)}`
+                        : ""}
+                    </span>
+                    {Date.now() - scanData.scannedAtMs > 7 * 24 * 60 * 60 * 1000 ? (
+                      <span className="rounded-full bg-[var(--amber)] px-2 py-0.5 font-medium text-white">
+                        数据有点旧，重新扫描看最新
+                      </span>
+                    ) : (
+                      <span className="rounded-full bg-[var(--green)] px-2 py-0.5 font-medium text-white">
+                        数据还新
+                      </span>
+                    )}
+                    {scanData.truncatedNote ? <span>{scanData.truncatedNote}</span> : null}
                   </p>
                   <div
                     className="mt-4 flex h-3 overflow-hidden rounded-full bg-[var(--surface-alt)]"
@@ -507,46 +560,61 @@ export function App() {
                       );
                     })}
                   </div>
-                  <p className="mt-2 text-xs text-[var(--dim)]">
-                    大文件 Top 40 与前两档有重叠，不重复计入可清理总量。
-                    {scanData.totalBytes > 0
-                      ? ` 工作区总占用 ${fmtSize(scanData.totalBytes)}。`
-                      : " 重新扫描一次即可启用增长趋势和重复文件检测。"}
+                  <p className="mt-2 text-xs leading-relaxed text-[var(--dim)]">
+                    点上面任意一格，直接跳到那一类。「最大的文件」和前两类有重叠，
+                    上面的总数只算一次，不会重复。清理都是先移进回收站，
+                    能反悔；去回收站彻底删除，空间才真省下来。
                   </p>
                 </section>
 
-                {/* Protection notice */}
-                <section className="mt-4 rounded-[var(--radius)] bg-[var(--surface)] px-3.5 py-3 text-sm leading-relaxed">
-                  <p className="font-medium">受保护清单、记忆和资料里引用的文件不会出现在可删列表里</p>
-                  <p className="mt-1 text-[var(--dim)]">
-                    记忆（MEMORY.md 等）、项目档案、目标交付文件、头像原图、凭证/密钥/登录
-                    session、.git 等永远受保护。删除先移入回收站，可恢复；彻底删除才真正释放空间。
-                  </p>
+                {/* Alerts: over a line / surge / stale — prominent, plain words */}
+                <section aria-label="占用提醒" className="mt-3 min-h-[64px]">
+                  {data.alerts.length === 0 ? (
+                    <div className="flex min-h-[64px] items-center gap-2.5 rounded-[var(--radius)] bg-[var(--surface)] px-3.5 py-3 text-sm">
+                      <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[var(--green)]" />
+                      <p>
+                        <span className="font-medium">一切正常。</span>
+                        <span className="text-[var(--dim)]">
+                          能清的没超过提醒线，占用没暴涨，也没有单个文件夹大得离谱。
+                        </span>
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {data.alerts.map((alert, idx) => (
+                        <div
+                          key={idx}
+                          role="alert"
+                          className="rounded-[var(--radius)] bg-[var(--surface)] px-3.5 py-3"
+                          style={{
+                            borderLeft: `4px solid ${alert.level === "warn" ? "var(--amber)" : "var(--accent)"}`,
+                          }}
+                        >
+                          <p className="font-semibold">
+                            {alert.level === "warn" ? "⚠️ " : "ℹ️ "}
+                            {alert.title}
+                          </p>
+                          <p className="mt-0.5 text-sm leading-relaxed text-[var(--dim)]">
+                            {alert.detail}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </section>
 
-                <TrendSection trend={data.trend} scanData={scanData} />
-                <ReminderSection
-                  scannedAtMs={scanData.scannedAtMs}
-                  cleanableBytes={data.cleanableBytes}
-                  thresholdBytes={data.thresholdBytes}
-                  overThreshold={data.overThreshold}
-                  thresholdInput={thresholdInput}
-                  thresholdError={thresholdError}
-                  saving={setThreshold.isPending}
-                  onInputChange={(v) => {
-                    setThresholdInput(v);
-                    setThresholdError("");
-                  }}
-                  onSave={() => {
-                    const raw = thresholdInput ?? String(Math.round(data.thresholdBytes / 1024 / 1024));
-                    const mb = Number(raw);
-                    if (!Number.isInteger(mb) || mb < 50 || mb > 102400) {
-                      setThresholdError("阈值填 50 到 102400 之间的整数（MB）");
-                      return;
-                    }
-                    setThreshold.mutate(mb);
-                  }}
+                <BigFilesSection
+                  items={items
+                    .filter((i) => i.tier === "red" && i.category !== "重复副本")
+                    .sort((a, b) => b.size - a.size)}
+                  totalBytes={scanData.totalBytes}
+                  selected={selected}
+                  showAll={bigShowAll}
+                  onToggleShowAll={() => setBigShowAll((v) => !v)}
+                  onToggleSelect={toggleSelect}
+                  onPreview={openPreview}
                 />
+
                 <DupSection
                   items={items.filter((i) => i.category === "重复副本")}
                   scannedWithDupCheck={scanData.totalBytes > 0}
@@ -564,7 +632,7 @@ export function App() {
                     aria-label="搜索文件名或路径"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder="搜索文件名 / 路径"
+                    placeholder="搜文件名，或者它在哪个文件夹"
                     className="min-w-0 flex-1 rounded-full bg-[var(--surface)] px-4 py-2 text-sm outline-none placeholder:text-[var(--dim)]"
                   />
                   <button
@@ -577,18 +645,18 @@ export function App() {
                         : "bg-[var(--surface)] text-[var(--dim)]"
                     }`}
                   >
-                    只看 &gt;10MB
+                    只看大个的（&gt;10MB）
                   </button>
                   <button
                     type="button"
                     onClick={() => setSortAsc((v) => !v)}
                     className="rounded-full bg-[var(--surface)] px-3.5 py-2 text-sm font-medium text-[var(--dim)]"
                   >
-                    按大小{sortAsc ? "↑" : "↓"}
+                    {sortAsc ? "小的在前 ↑" : "大的在前 ↓"}
                   </button>
                 </section>
 
-                {(["green", "yellow", "red"] as Tier[]).map((tier) => (
+                {(["green", "yellow"] as Tier[]).map((tier) => (
                   <TierSection
                     key={tier}
                     tier={tier}
@@ -611,11 +679,53 @@ export function App() {
                     }
                   />
                 ))}
-                {filtered.length === 0 && (
+                {filtered.filter((i) => i.tier !== "red").length === 0 && (
                   <p className="py-12 text-center text-sm text-[var(--dim)]">
-                    没有符合条件的项，换个搜索词试试。
+                    没找到符合的，换个词试试，或者把「只看大个的」关掉。
                   </p>
                 )}
+
+                <TrendSection trend={data.trend} scanData={scanData} />
+                <AlertSettings
+                  cleanableBytes={data.cleanableBytes}
+                  thresholdBytes={data.thresholdBytes}
+                  growthThresholdBytes={data.growthThresholdBytes}
+                  dirThresholdBytes={data.dirThresholdBytes}
+                  inputs={lineInputs}
+                  error={thresholdError}
+                  saving={setThreshold.isPending}
+                  onInputChange={(key, v) => {
+                    setLineInputs((prev) => ({ ...prev, [key]: v }));
+                    setThresholdError("");
+                  }}
+                  onSave={() => {
+                    const toMB = (v: string | null, bytes: number) =>
+                      Number(v ?? String(Math.round(bytes / 1024 / 1024)));
+                    const clean = toMB(lineInputs.clean, data.thresholdBytes);
+                    const growth = toMB(lineInputs.growth, data.growthThresholdBytes);
+                    const dir = toMB(lineInputs.dir, data.dirThresholdBytes);
+                    if (
+                      !Number.isInteger(clean) || clean < 50 || clean > 102400 ||
+                      !Number.isInteger(growth) || growth < 10 || growth > 102400 ||
+                      !Number.isInteger(dir) || dir < 100 || dir > 102400
+                    ) {
+                      setThresholdError(
+                        "填整数就行：能清的线 50–102400 MB，暴涨线 10–102400 MB，单文件夹线 100–102400 MB。",
+                      );
+                      return;
+                    }
+                    setThreshold.mutate({ thresholdMB: clean, growthMB: growth, dirMB: dir });
+                  }}
+                />
+
+                {/* Protection, plain and at the bottom */}
+                <section className="mt-4 rounded-[var(--radius)] bg-[var(--surface)] px-3.5 py-3 text-sm leading-relaxed">
+                  <p className="font-medium">重要的东西不会出现在这里，放心</p>
+                  <p className="mt-1 text-[var(--dim)]">
+                    你的记忆、项目档案、目标文件、头像原图、密码密钥和登录信息，
+                    永远不会进可清列表，也删不掉。资料里提到过的文件也会被保护起来。
+                  </p>
+                </section>
               </>
             )}
           </>
@@ -623,10 +733,10 @@ export function App() {
 
         {tab === "trash" && (
           <section className="pt-4">
-            <p className="text-sm text-[var(--dim)]">回收站占用</p>
+            <p className="text-sm text-[var(--dim)]">回收站里一共占了</p>
             <p className="mt-1 font-mono text-4xl font-bold">{fmtSize(data.trashBytes)}</p>
             <p className="mt-1 text-sm text-[var(--dim)]">
-              移入回收站还没释放空间；恢复会回到原位置，彻底删除才真正释放。
+              放进回收站还不算省下空间；恢复会回到原来的地方，彻底删除才真省下来。
             </p>
             {data.trash.some(
               (t) => Date.now() - t.trashedAtMs > 30 * 24 * 60 * 60 * 1000,
@@ -639,7 +749,7 @@ export function App() {
                       (t) => Date.now() - t.trashedAtMs > 30 * 24 * 60 * 60 * 1000,
                     ).length
                   }{" "}
-                  项存放超过 30 天，可以考虑彻底删除释放空间（仍需你确认）。
+                  项放超过 30 天了。确定不要，可以彻底删除把空间省下来（还是要你点头确认）。
                 </span>
                 <button
                   type="button"
@@ -656,13 +766,13 @@ export function App() {
                   }
                   className="shrink-0 rounded-full bg-[var(--amber)] px-3.5 py-1.5 font-medium text-white"
                 >
-                  勾选超期项
+                  勾选放太久的
                 </button>
               </div>
             )}
             {data.trash.length === 0 ? (
               <p className="py-16 text-center text-sm text-[var(--dim)]">
-                回收站是空的。在「清理」里勾选后移入，这里就能恢复或彻底删除。
+                回收站是空的。在「清理」里勾好、移进来之后，这里就能恢复或彻底删除。
               </p>
             ) : (
               <ul className="mt-4 divide-y divide-[var(--border)] rounded-[var(--radius)] bg-[var(--surface)]">
@@ -680,7 +790,7 @@ export function App() {
                     <div className="min-w-0 flex-1">
                       <p className="truncate font-medium">{item.name}</p>
                       <p className="truncate font-mono text-xs text-[var(--dim)]">
-                        原位置 {item.displayPath}
+                        原来在 {item.displayPath}
                       </p>
                       <p className="mt-0.5 text-xs text-[var(--dim)]">
                         {item.category} · {fmtDateTime(item.trashedAtMs)} 移入 · 已存放{" "}
@@ -691,7 +801,7 @@ export function App() {
                         天
                         {Date.now() - item.trashedAtMs > 30 * 24 * 60 * 60 * 1000 && (
                           <span className="ml-1.5 rounded-full bg-[var(--amber)] px-2 py-0.5 font-medium text-white">
-                            超过 30 天，可彻底删除
+                            放超过 30 天了
                           </span>
                         )}
                       </p>
@@ -703,7 +813,7 @@ export function App() {
                         onClick={() => openTrashPreview(item)}
                         className="mt-0.5 px-1 text-sm font-medium text-[var(--accent)]"
                       >
-                        预览
+                        看一眼
                       </button>
                     </div>
                   </li>
@@ -714,62 +824,126 @@ export function App() {
         )}
 
         {tab === "log" && (
-          <section className="pt-4">
-            <div className="grid grid-cols-2 gap-2">
-              <div className="rounded-[var(--radius)] bg-[var(--surface)] px-3.5 py-3">
-                <p className="text-xs text-[var(--dim)]">累计已释放</p>
-                <p className="mt-1 font-mono text-2xl font-bold text-[var(--green)]">
-                  {fmtSize(data.freedBytes)}
+          <section className="min-h-[480px] pt-4">
+            <h2 className="text-lg font-semibold">清理账本</h2>
+            <p className="mt-0.5 text-sm text-[var(--dim)]">
+              以前清过什么、到底省下多少、还能不能反悔，都记在这里。
+            </p>
+            <div className="mt-3 grid grid-cols-3 gap-2 text-center">
+              <div className="min-h-[92px] rounded-[var(--radius)] bg-[var(--surface)] px-2 py-3">
+                <p className="text-xs text-[var(--dim)]">真省下来的</p>
+                <p className="mt-1 font-mono text-lg font-bold tabular-nums text-[var(--green)]">
+                  {fmtSize(data.ledgerSummary.purgedBytes)}
+                </p>
+                <p className="text-xs text-[var(--dim)]">
+                  已彻底删除 {data.ledgerSummary.purgedCount} 项
                 </p>
               </div>
-              <div className="rounded-[var(--radius)] bg-[var(--surface)] px-3.5 py-3">
-                <p className="text-xs text-[var(--dim)]">回收站待释放</p>
-                <p className="mt-1 font-mono text-2xl font-bold">{fmtSize(data.trashBytes)}</p>
+              <div className="min-h-[92px] rounded-[var(--radius)] bg-[var(--surface)] px-2 py-3">
+                <p className="text-xs text-[var(--dim)]">还在回收站</p>
+                <p className="mt-1 font-mono text-lg font-bold tabular-nums">
+                  {fmtSize(data.ledgerSummary.inTrashBytes)}
+                </p>
+                <p className="text-xs text-[var(--dim)]">
+                  {data.ledgerSummary.inTrashCount} 项，还能恢复
+                </p>
+              </div>
+              <div className="min-h-[92px] rounded-[var(--radius)] bg-[var(--surface)] px-2 py-3">
+                <p className="text-xs text-[var(--dim)]">恢复回去的</p>
+                <p className="mt-1 font-mono text-lg font-bold tabular-nums">
+                  {fmtSize(data.ledgerSummary.restoredBytes)}
+                </p>
+                <p className="text-xs text-[var(--dim)]">
+                  {data.ledgerSummary.restoredCount} 项，没省下
+                </p>
               </div>
             </div>
-            {data.log.length === 0 ? (
+
+            <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="账本筛选">
+              {(
+                [
+                  ["all", "全部"],
+                  ["purged", "已真删"],
+                  ["in_trash", "回收站里"],
+                  ["restored", "已恢复"],
+                ] as [LedgerFilter, string][]
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={ledgerFilter === key}
+                  onClick={() => setLedgerFilter(key)}
+                  className={`rounded-full px-3.5 py-1.5 text-sm font-medium ${
+                    ledgerFilter === key
+                      ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                      : "bg-[var(--surface)] text-[var(--dim)]"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {data.ledger.length === 0 ? (
+              <p className="py-16 text-center text-sm leading-relaxed text-[var(--dim)]">
+                账本还是空的，还没清过东西。
+                <br />
+                在「清理」里勾选、移进回收站之后，这里就会开始记账。
+              </p>
+            ) : data.ledger.filter(
+                (e) => ledgerFilter === "all" || e.status === ledgerFilter,
+              ).length === 0 ? (
               <p className="py-16 text-center text-sm text-[var(--dim)]">
-                还没有清理记录。移入回收站、恢复、彻底删除都会记在这里。
+                这一类还没有记录。
               </p>
             ) : (
-              <ul className="mt-4 divide-y divide-[var(--border)] rounded-[var(--radius)] bg-[var(--surface)]">
-                {data.log.map((entry) => (
-                  <li key={entry.id} className="px-3.5 py-3">
-                    <div className="flex items-baseline justify-between gap-2">
-                      <p className="min-w-0 truncate font-medium">
-                        <span
-                          className="mr-1.5"
-                          style={{
-                            color:
-                              entry.action === "purge"
-                                ? "var(--red)"
-                                : entry.action === "restore"
-                                  ? "var(--green)"
-                                  : "var(--amber)",
-                          }}
-                        >
-                          {entry.action === "trash"
-                            ? "移入回收站"
-                            : entry.action === "restore"
-                              ? "已恢复"
-                              : entry.action === "purge"
-                                ? "彻底删除"
-                                : "扫描"}
-                        </span>
-                        {entry.name}
+              <ul className="mt-3 divide-y divide-[var(--border)] rounded-[var(--radius)] bg-[var(--surface)]">
+                {data.ledger
+                  .filter((e) => ledgerFilter === "all" || e.status === ledgerFilter)
+                  .map((entry) => (
+                    <li key={entry.id} className="px-3.5 py-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="min-w-0 flex-1 truncate font-medium">
+                          {entry.kind === "dir" ? "📁 " : ""}
+                          {entry.name}
+                        </p>
+                        <p className="shrink-0 font-mono font-semibold tabular-nums">
+                          {fmtSize(entry.size)}
+                        </p>
+                      </div>
+                      <p className="mt-0.5 truncate font-mono text-xs text-[var(--dim)]">
+                        原来在 {entry.displayPath}
                       </p>
-                      <p className="shrink-0 font-mono text-sm">{fmtSize(entry.size)}</p>
-                    </div>
-                    <p className="mt-0.5 truncate font-mono text-xs text-[var(--dim)]">
-                      {entry.displayPath}
-                    </p>
-                    <p className="mt-0.5 text-xs text-[var(--dim)]">
-                      {fmtDateTime(entry.createdAtMs)}
-                      {entry.detail ? ` · ${entry.detail}` : ""}
-                    </p>
-                  </li>
-                ))}
+                      <p className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
+                        {entry.status === "purged" ? (
+                          <span className="rounded-full bg-[var(--red)] px-2 py-0.5 font-medium text-white">
+                            已彻底删除 · 省下了 · 不能恢复
+                          </span>
+                        ) : entry.status === "in_trash" ? (
+                          <span className="rounded-full bg-[var(--amber)] px-2 py-0.5 font-medium text-white">
+                            在回收站 · 还没省下 · 能恢复
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-[var(--green)] px-2 py-0.5 font-medium text-white">
+                            已恢复回原处 · 没省下
+                          </span>
+                        )}
+                        <span className="text-[var(--dim)]">
+                          {fmtDateTime(entry.trashedAtMs)} 移进回收站
+                          {entry.resolvedAtMs
+                            ? ` · ${fmtDateTime(entry.resolvedAtMs)} ${entry.status === "purged" ? "彻底删除" : "恢复"}`
+                            : ` · 已放 ${Math.max(0, Math.floor((Date.now() - entry.trashedAtMs) / 86400000))} 天`}
+                          {entry.category ? ` · ${entry.category}` : ""}
+                        </span>
+                      </p>
+                    </li>
+                  ))}
               </ul>
+            )}
+            {data.ledger.length >= 200 && (
+              <p className="mt-2 text-xs text-[var(--dim)]">
+                只显示最近 200 项；上面的汇总数字是全部历史的。
+              </p>
             )}
           </section>
         )}
@@ -839,7 +1013,7 @@ export function App() {
           className="fixed inset-0 z-30 flex items-end justify-center bg-black/55 sm:items-center"
           role="dialog"
           aria-modal="true"
-          aria-label={`预览 ${preview.title}`}
+          aria-label={`看一眼 ${preview.title}`}
           onClick={() => setPreview(null)}
         >
           <div
@@ -855,7 +1029,7 @@ export function App() {
               </div>
               <button
                 type="button"
-                aria-label="关闭预览"
+                aria-label="关闭"
                 onClick={() => setPreview(null)}
                 className="shrink-0 rounded-full bg-[var(--surface-alt)] px-3 py-1.5 text-sm"
               >
@@ -864,11 +1038,13 @@ export function App() {
             </div>
             <p className="mt-2 text-sm text-[var(--dim)]">{preview.reason}</p>
             {!preview.data ? (
-              <p className="py-12 text-center text-sm text-[var(--dim)]">
-                {preview.opId !== null
-                  ? "Muse 正在后台读取预览，稍等一下会自动显示…"
-                  : "预览加载中…"}
-              </p>
+              <div className="flex min-h-[240px] items-center justify-center">
+                <p className="text-center text-sm text-[var(--dim)]">
+                  {preview.opId !== null
+                    ? "正在后台打开，稍等一下会自动显示…"
+                    : "正在打开…"}
+                </p>
+              </div>
             ) : (
               <div className="mt-3">
                 <p className="font-mono text-sm">
@@ -935,8 +1111,8 @@ export function App() {
                     className="mt-4 w-full rounded-full bg-[var(--accent)] py-2.5 font-semibold text-[var(--on-accent)]"
                   >
                     {preview.itemId !== null && selected.has(preview.itemId)
-                      ? "已勾选，关闭预览"
-                      : "已看过，勾选这一项"}
+                      ? "已勾选，关掉"
+                      : "看过了，勾选这一项"}
                   </button>
                 )}
               </div>
@@ -956,7 +1132,7 @@ export function App() {
           onConfirm={() => moveToTrash.mutate(selectedItems.map((i) => i.id))}
         >
           <p className="text-sm text-[var(--dim)]">
-            以下 {selectedItems.length} 项将从原位置移入回收站，之后可以恢复；彻底删除时才真正释放{" "}
+            下面 {selectedItems.length} 项会从原来的地方移进回收站，之后还能恢复；去回收站彻底删除时才真省下{" "}
             {fmtSize(selectedBytes)}。
           </p>
           <ConfirmList
@@ -978,7 +1154,7 @@ export function App() {
           onConfirm={() => restore.mutate(trashSelectedItems.map((t) => t.id))}
         >
           <p className="text-sm text-[var(--dim)]">
-            以下 {trashSelectedItems.length} 项将回到原位置。若原位置已有同名文件，不会覆盖，会报错保留在回收站。
+            下面 {trashSelectedItems.length} 项会回到原来的地方。如果那里已经有同名的，不会覆盖，会留在回收站并告诉你。
           </p>
           <ConfirmList
             rows={trashSelectedItems.map((t) => ({
@@ -1000,7 +1176,7 @@ export function App() {
           onConfirm={() => purge.mutate(trashSelectedItems.map((t) => t.id))}
         >
           <p className="text-sm text-[var(--dim)]">
-            以下 {trashSelectedItems.length} 项将被真正删除，释放 {fmtSize(trashSelectedBytes)}
+            下面 {trashSelectedItems.length} 项会被真正删掉，省下 {fmtSize(trashSelectedBytes)}
             ，<span className="font-medium text-[var(--red)]">无法恢复</span>。
           </p>
           <ConfirmList
@@ -1169,12 +1345,12 @@ function TierSection({
               onClick={onSelectAllGreen}
               className="mb-2 rounded-full bg-[var(--surface)] px-4 py-2 text-sm font-medium text-[var(--green)]"
             >
-              全选无风险项（{fmtSize(tierBytes)}）
+              这一类全选（{fmtSize(tierBytes)}）
             </button>
           )}
           {items.length === 0 && (
             <p className="rounded-[var(--radius)] bg-[var(--surface)] px-3.5 py-4 text-sm text-[var(--dim)]">
-              这一档没有符合条件的项。
+              这一类没有符合的。
             </p>
           )}
           {categories.map(({ category, list, bytes }) => {
@@ -1225,19 +1401,19 @@ function TierSection({
                             </p>
                             <p className="mt-0.5 text-xs text-[var(--dim)]">
                               {fmtDate(item.mtimeMs)}
-                              {needsPreview ? " · 先预览才能勾选" : ""}
-                              {item.tier !== "green" && item.previewed ? " · 已预览" : ""}
+                              {needsPreview ? " · 先看一眼才能勾" : ""}
+                              {item.tier !== "green" && item.previewed ? " · 已看过" : ""}
                             </p>
                           </div>
                           <div className="shrink-0 text-right">
                             <p className="font-mono font-semibold">{fmtSize(item.size)}</p>
                             <button
                               type="button"
-                              aria-label={`预览 ${item.name}`}
+                              aria-label={`看一眼 ${item.name}`}
                               onClick={() => onPreview(item)}
                               className="mt-0.5 px-1 text-sm font-medium text-[var(--accent)]"
                             >
-                              预览
+                              看一眼
                             </button>
                           </div>
                         </li>
@@ -1284,7 +1460,7 @@ function TrendSection({
   return (
     <section className="mt-4 rounded-[var(--radius)] bg-[var(--surface)] px-3.5 py-3">
       <div className="flex items-baseline justify-between gap-2">
-        <h2 className="font-semibold">增长趋势</h2>
+        <h2 className="font-semibold">占用在怎么变</h2>
         {latest && (
           <p className="text-xs text-[var(--dim)]">
             总占用 <span className="font-mono">{fmtSize(latest.totalBytes)}</span>
@@ -1309,10 +1485,10 @@ function TrendSection({
       </div>
       {snapshots.length < 2 ? (
         <p className="mt-1.5 text-sm leading-relaxed text-[var(--dim)]">
-          数据积累中：每次扫描都会存一份占用快照，扫满两次后这里显示占用曲线和涨得最快的目录。
+          还在攒数据：每次扫描都会记一笔当时占了多少。扫满两次后，这里就能看出涨了还是降了、哪个文件夹涨得最快。
           {snapshots.length === 1 && latest
-            ? `目前已存 1 份（${fmtDate(latest.scannedAtMs)}，总占用 ${fmtSize(latest.totalBytes)}）。`
-            : "重新扫描一次即可存下第一份快照。"}
+            ? `现在记了 1 笔（${fmtDate(latest.scannedAtMs)}，一共占 ${fmtSize(latest.totalBytes)}）。`
+            : "重新扫描一次，就记下第一笔。"}
         </p>
       ) : (
         <>
@@ -1339,7 +1515,7 @@ function TrendSection({
             ))}
           </div>
           <p className="mt-2 text-xs text-[var(--dim)]">
-            可清理量较上次{" "}
+            能清的和上次比{" "}
             <span className="font-mono">
               {previous && latest ? fmtDelta(latest.cleanableBytes - previous.cleanableBytes) : ""}
             </span>
@@ -1347,7 +1523,7 @@ function TrendSection({
           </p>
           {growers.length > 0 ? (
             <div className="mt-2 text-sm">
-              <p className="text-[var(--dim)]">涨得最快的目录（较上次扫描）：</p>
+              <p className="text-[var(--dim)]">涨得最快的文件夹（和上次扫描比）：</p>
               <ul className="mt-1 space-y-0.5">
                 {growers.map((d) => (
                   <li key={d.displayPath} className="flex items-baseline justify-between gap-2">
@@ -1360,13 +1536,13 @@ function TrendSection({
               </ul>
             </div>
           ) : (
-            <p className="mt-2 text-sm text-[var(--dim)]">没有目录明显增长（涨幅超过 1MB 的都没有）。</p>
+            <p className="mt-2 text-sm text-[var(--dim)]">没有哪个文件夹明显变大（涨超过 1MB 的都没有）。</p>
           )}
         </>
       )}
       {topDirs.length > 0 && (
         <div className="mt-3 border-t border-[var(--border)] pt-2.5">
-          <p className="text-xs text-[var(--dim)]">占用最大的目录</p>
+          <p className="text-xs text-[var(--dim)]">最占地方的文件夹</p>
           <ul className="mt-1.5 space-y-1.5">
             {topDirs.slice(0, 5).map((d) => (
               <li key={d.displayPath}>
@@ -1391,66 +1567,203 @@ function TrendSection({
   );
 }
 
-function ReminderSection({
-  scannedAtMs,
+function BigFilesSection({
+  items,
+  totalBytes,
+  selected,
+  showAll,
+  onToggleShowAll,
+  onToggleSelect,
+  onPreview,
+}: {
+  items: Item[];
+  totalBytes: number;
+  selected: Set<number>;
+  showAll: boolean;
+  onToggleShowAll: () => void;
+  onToggleSelect: (item: Item) => void;
+  onPreview: (item: Item) => void;
+}) {
+  const shown = showAll ? items : items.slice(0, 10);
+  const chartBytes = items.reduce((sum, i) => sum + i.size, 0);
+  return (
+    <section id="tier-red" className="mt-4 scroll-mt-20 rounded-[var(--radius)] bg-[var(--surface)] px-3.5 py-3">
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+        <h2 className="text-lg font-semibold">最大的文件榜</h2>
+        {items.length > 0 && (
+          <p className="text-sm text-[var(--dim)]">
+            前 {items.length} 个一共{" "}
+            <span className="font-mono font-semibold tabular-nums text-[var(--text)]">
+              {fmtSize(chartBytes)}
+            </span>
+          </p>
+        )}
+      </div>
+      <p className="mt-0.5 text-xs leading-relaxed text-[var(--dim)]">
+        谁最占地方，一眼看清。想清哪个，先点「看一眼」确认是它，
+        看过之后才能勾选；勾好后走下面的「移入回收站」，还能反悔。
+      </p>
+      {items.length === 0 ? (
+        <p className="py-6 text-center text-sm text-[var(--dim)]">
+          这次扫描没找到特别大的文件。
+        </p>
+      ) : (
+        <>
+          <ol className="mt-2 divide-y divide-[var(--border)]">
+            {shown.map((item, idx) => {
+              const needsPreview = !item.previewed;
+              const share =
+                totalBytes > 0 ? Math.round((item.size / totalBytes) * 1000) / 10 : null;
+              return (
+                <li key={item.id} className="flex items-start gap-2 py-2.5">
+                  <span
+                    className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-mono text-xs font-bold tabular-nums ${
+                      idx < 3
+                        ? "bg-[var(--red)] text-white"
+                        : "bg-[var(--surface-alt)] text-[var(--dim)]"
+                    }`}
+                  >
+                    {idx + 1}
+                  </span>
+                  <label className="flex min-h-9 items-center">
+                    <input
+                      type="checkbox"
+                      aria-label={`勾选大文件 ${item.name}`}
+                      checked={selected.has(item.id)}
+                      disabled={needsPreview}
+                      onChange={() => onToggleSelect(item)}
+                      className="h-5 w-5 accent-[var(--accent)] disabled:opacity-30"
+                    />
+                  </label>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-medium">{item.name}</p>
+                    <p className="truncate font-mono text-xs text-[var(--dim)]">
+                      在 {parentDir(item.displayPath)} 里
+                    </p>
+                    <p className="mt-0.5 text-xs text-[var(--dim)]">
+                      {item.category} · {fmtDate(item.mtimeMs)} 改过
+                      {share !== null && share >= 0.1 ? ` · 占总占用 ${share}%` : ""}
+                      {needsPreview ? " · 先看一眼才能勾" : " · 已看过"}
+                    </p>
+                    <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-[var(--surface-alt)]">
+                      <div
+                        className="h-full rounded-full bg-[var(--red)]"
+                        style={{
+                          width: `${Math.max(2, (item.size / Math.max(1, items[0]?.size ?? 1)) * 100)}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <p className="font-mono font-semibold tabular-nums">{fmtSize(item.size)}</p>
+                    <button
+                      type="button"
+                      aria-label={`看一眼 ${item.name}`}
+                      onClick={() => onPreview(item)}
+                      className="mt-0.5 px-1 text-sm font-medium text-[var(--accent)]"
+                    >
+                      看一眼
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+          {items.length > 10 && (
+            <button
+              type="button"
+              onClick={onToggleShowAll}
+              className="mt-1 w-full rounded-full bg-[var(--surface-alt)] py-2 text-sm font-medium"
+            >
+              {showAll ? "收起，只看前 10 个" : `看全部 ${items.length} 个`}
+            </button>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+function AlertSettings({
   cleanableBytes,
   thresholdBytes,
-  overThreshold,
-  thresholdInput,
-  thresholdError,
+  growthThresholdBytes,
+  dirThresholdBytes,
+  inputs,
+  error,
   saving,
   onInputChange,
   onSave,
 }: {
-  scannedAtMs: number;
   cleanableBytes: number;
   thresholdBytes: number;
-  overThreshold: boolean;
-  thresholdInput: string | null;
-  thresholdError: string;
+  growthThresholdBytes: number;
+  dirThresholdBytes: number;
+  inputs: { clean: string | null; growth: string | null; dir: string | null };
+  error: string;
   saving: boolean;
-  onInputChange: (v: string) => void;
+  onInputChange: (key: "clean" | "growth" | "dir", v: string) => void;
   onSave: () => void;
 }) {
+  const rows: {
+    key: "clean" | "growth" | "dir";
+    label: string;
+    hint: string;
+    bytes: number;
+  }[] = [
+    {
+      key: "clean",
+      label: "能清的东西超过多少，提醒我",
+      hint: `现在能清 ${fmtSize(cleanableBytes)}`,
+      bytes: thresholdBytes,
+    },
+    {
+      key: "growth",
+      label: "比上次扫描涨了多少，算暴涨提醒我",
+      hint: "需要扫过两次才能比",
+      bytes: growthThresholdBytes,
+    },
+    {
+      key: "dir",
+      label: "单个文件夹超过多少，提醒我",
+      hint: "哪个文件夹大得离谱，一眼指出",
+      bytes: dirThresholdBytes,
+    },
+  ];
   return (
     <section className="mt-3 rounded-[var(--radius)] bg-[var(--surface)] px-3.5 py-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <h2 className="font-semibold">定时扫描与提醒</h2>
-        <span
-          className="rounded-full px-2.5 py-0.5 text-xs font-medium text-white"
-          style={{ background: overThreshold ? "var(--amber)" : "var(--green)" }}
-        >
-          {overThreshold ? "可清理量已超阈值" : "未超阈值"}
-        </span>
-      </div>
-      <p className="mt-1.5 text-sm leading-relaxed text-[var(--dim)]">
-        上次扫描 {fmtDateTime(scannedAtMs)}，可清理量{" "}
-        <span className="font-mono text-[var(--text)]">{fmtSize(cleanableBytes)}</span>
-        ，提醒阈值 <span className="font-mono text-[var(--text)]">{fmtSize(thresholdBytes)}</span>。
-        每周一上午自动扫描一次，超过阈值才提醒你；只提醒，绝不自动删除。
+      <h2 className="font-semibold">提醒线（自己定）</h2>
+      <p className="mt-0.5 text-xs leading-relaxed text-[var(--dim)]">
+        超过线，就在页面最上面提醒你；每周一上午还会自动扫一次，
+        超线了发消息提醒。只提醒，绝不自动删除。
       </p>
-      <div className="mt-2.5 flex flex-wrap items-center gap-2">
-        <label className="flex items-center gap-1.5 text-sm">
-          阈值
-          <input
-            aria-label="提醒阈值（MB）"
-            inputMode="numeric"
-            value={thresholdInput ?? String(Math.round(thresholdBytes / 1024 / 1024))}
-            onChange={(e) => onInputChange(e.target.value)}
-            className="w-24 rounded-full bg-[var(--surface-alt)] px-3 py-1.5 text-center font-mono text-sm outline-none"
-          />
-          MB
-        </label>
-        <button
-          type="button"
-          onClick={onSave}
-          disabled={saving}
-          className="rounded-full bg-[var(--accent)] px-4 py-1.5 text-sm font-semibold text-[var(--on-accent)] disabled:opacity-50"
-        >
-          {saving ? "保存中…" : "保存阈值"}
-        </button>
+      <div className="mt-2.5 space-y-2.5">
+        {rows.map((row) => (
+          <div key={row.key} className="flex items-center gap-2">
+            <label className="min-w-0 flex-1 text-sm">
+              <span className="block">{row.label}</span>
+              <span className="block text-xs text-[var(--dim)]">{row.hint}</span>
+            </label>
+            <input
+              aria-label={row.label}
+              inputMode="numeric"
+              value={inputs[row.key] ?? String(Math.round(row.bytes / 1024 / 1024))}
+              onChange={(e) => onInputChange(row.key, e.target.value)}
+              className="w-20 shrink-0 rounded-full bg-[var(--surface-alt)] px-2 py-1.5 text-center font-mono text-sm tabular-nums outline-none"
+            />
+            <span className="shrink-0 text-sm text-[var(--dim)]">MB</span>
+          </div>
+        ))}
       </div>
-      {thresholdError && <p className="mt-1.5 text-sm text-[var(--red)]">{thresholdError}</p>}
+      <button
+        type="button"
+        onClick={onSave}
+        disabled={saving}
+        className="mt-3 w-full rounded-full bg-[var(--accent)] py-2.5 font-semibold text-[var(--on-accent)] disabled:opacity-50"
+      >
+        {saving ? "保存中…" : "保存提醒线"}
+      </button>
+      <p className="mt-1.5 min-h-5 text-sm text-[var(--red)]">{error}</p>
     </section>
   );
 }
@@ -1508,10 +1821,10 @@ function DupSection({
   return (
     <section className="mt-3 rounded-[var(--radius)] bg-[var(--surface)] px-3.5 py-3">
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-        <h2 className="font-semibold">重复文件</h2>
+        <h2 className="font-semibold">一模一样的重复文件</h2>
         {groups.length > 0 && (
           <p className="text-sm text-[var(--dim)]">
-            {groups.length} 组 · 删掉多余副本可省{" "}
+            {groups.length} 组 · 删掉多余的能省{" "}
             <span className="font-mono font-semibold text-[var(--text)]">
               {fmtSize(totalWasted)}
             </span>
@@ -1519,13 +1832,14 @@ function DupSection({
         )}
       </div>
       <p className="mt-1 text-xs leading-relaxed text-[var(--dim)]">
-        检测范围：1MB–100MB 的普通文件，先按大小分组、再比对 SHA-256 内容哈希；受保护文件不参与，
-        依赖包等聚合目录内部不检测。每组建议保留一份（标了「建议保留」的那份不可勾选），其余勾选后仍走回收站确认流程。
+        这里找的是内容一模一样、存了好几份的文件（只查 1MB–100MB 的普通文件，
+        受保护的和软件包内部的不查）。每组留一份就够了——标「建议保留」的那份勾不了，
+        其余勾好后一样先移进回收站，能反悔。
       </p>
       {!scannedWithDupCheck ? (
-        <p className="mt-2 text-sm text-[var(--dim)]">重新扫描一次后，这里会列出内容完全相同的重复文件。</p>
+        <p className="mt-2 text-sm text-[var(--dim)]">重新扫描一次后，这里会列出存了好几份的相同文件。</p>
       ) : groups.length === 0 ? (
-        <p className="mt-2 text-sm text-[var(--dim)]">这次扫描没发现重复文件，挺干净。</p>
+        <p className="mt-2 text-sm text-[var(--dim)]">这次没发现重复文件，挺干净。</p>
       ) : (
         <>
           <button
@@ -1533,13 +1847,13 @@ function DupSection({
             onClick={() => onSelectExtras(extraIds)}
             className="mt-2.5 rounded-full bg-[var(--surface-alt)] px-4 py-2 text-sm font-medium"
           >
-            一键勾选所有多余副本（{extraIds.length} 份 · {fmtSize(totalWasted)}）
+            一键勾选所有多余的（{extraIds.length} 份 · {fmtSize(totalWasted)}）
           </button>
           <div className="mt-3 space-y-3">
             {groups.slice(0, 20).map((group) => (
               <div key={group.key} className="rounded-[var(--radius)] bg-[var(--surface-alt)] px-3 py-2.5">
                 <p className="text-sm font-medium">
-                  {group.copies.length} 份相同内容 · 每份{" "}
+                  同一份东西存了 {group.copies.length} 份 · 每份{" "}
                   <span className="font-mono">{fmtSize(group.sizeEach)}</span> · 可省{" "}
                   <span className="font-mono">{fmtSize(group.wasted)}</span>
                 </p>
@@ -1580,11 +1894,11 @@ function DupSection({
                         </div>
                         <button
                           type="button"
-                          aria-label={`预览重复副本 ${copy.name}`}
+                          aria-label={`看一眼 ${copy.name}`}
                           onClick={() => onPreview(copy)}
                           className="shrink-0 px-1 py-1 text-sm font-medium text-[var(--accent)]"
                         >
-                          预览
+                          看一眼
                         </button>
                       </li>
                     );
@@ -1594,7 +1908,7 @@ function DupSection({
             ))}
             {groups.length > 20 && (
               <p className="text-xs text-[var(--dim)]">
-                只显示可省空间最大的 20 组，共 {groups.length} 组。
+                只显示最占地方的 20 组，一共 {groups.length} 组。
               </p>
             )}
           </div>

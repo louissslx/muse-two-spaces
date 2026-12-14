@@ -3,7 +3,8 @@
 一个 Muse TypeScript 空间（web artifact）：扫描使用者的 Muse 工作区，
 把可清理文件按风险分三档（🟢 无风险 / 🟡 谨慎 / 🔴 大文件），
 预览后勾选，先移入可恢复的回收站，确认后再彻底删除。
-另含重复文件检测、占用增长趋势、每周扫描与阈值提醒。
+另含占用提醒（超线/暴涨/数据旧，三条提醒线可调）、大文件榜、清理账本、
+重复文件检测、占用变化、每周扫描提醒。界面全大白话，固定布局防闪跳。
 
 本包是空间的**完整源码**（不是规格说明书）：照下面步骤，另一台 Muse
 可以重建出功能与界面一致的空间。包内**不含任何真实文件路径清单、
@@ -28,7 +29,7 @@ client/
   build.mjs                 客户端打包（SDK buildClient）
   tsconfig.json
   src/
-    App.tsx                 全部界面：总览、三档列表、预览、回收站、趋势、重复文件、阈值设置
+    App.tsx                 全部界面：总览、占用提醒、大文件榜、三类列表、回收站、清理账本、趋势、重复文件、提醒线设置
     api.ts                  类型化 action 客户端
     main.tsx                React 入口（勿删 hatch-space-root 包裹）
     theme.css               主题 token（跟随系统深/浅色）
@@ -79,7 +80,7 @@ DATA-PLAN.md                数据来源与规则说明（通用版）
    它只读扫描并返回 `shouldRemind`/`summary`，超过阈值才提醒使用者打开空间勾选，
    **绝不自动删除**。若返回 `pending: true`，说明扫描转入后台 agent 路径，
    稍后用 `getState` 看最终数字再判断是否提醒。
-   阈值默认 500MB，使用者可在界面「定时扫描与提醒」区修改（`setThreshold`，50MB–100GB）。
+   三条提醒线默认：能清的 500MB、暴涨 +100MB、单文件夹 1GB，使用者可在界面「提醒线」区修改（`setThreshold`）。
 7. 按文末「验收清单」逐项自测后再交付。
 
 ### 改名注意
@@ -180,21 +181,21 @@ slug 若不叫 `kong-jian-qing-li`，同步改三处硬编码，否则自保护/
 | `trash_items` | 回收站条目：原路径、回收站路径、状态（in_trash/restored/purged）、时间 |
 | `cleanup_log` | 审计日志：动作、名称、路径、大小、详情、时间 |
 | `ops` | 后台 agent 任务：类型、状态、请求/结果 JSON、时间 |
-| `settings` | 键值设置（目前只有提醒阈值 `thresholdBytes`） |
+| `settings` | 键值设置（三条提醒线 `thresholdBytes`/`growthThresholdBytes`/`dirThresholdBytes`） |
 
-无种子数据：所有表从空开始，阈值未设置时用代码默认值 500MB。
+无种子数据：所有表从空开始，提醒线未设置时用代码默认值（500MB/+100MB/1GB）。
 
 ## Actions 一览（actions.ts）
 
 | Action | 作用 |
 |---|---|
-| `getState` | 最新扫描、趋势、回收站、日志、后台任务、阈值与累计释放 |
+| `getState` | 最新扫描、占用提醒、趋势、回收站、清理账本、后台任务、三条提醒线与累计释放 |
 | `scan` | 只读扫描（直连或转后台），存快照 |
 | `previewItem` / `previewTrashItem` | 预览扫描项/回收站项；前者解锁勾选 |
 | `moveToTrash` | 勾选项移入回收站（未预览的黄/红项拒绝） |
 | `restoreTrash` | 回收站项恢复原位 |
 | `purgeTrash` | 彻底删除回收站项（真正释放空间） |
-| `setThreshold` | 设置提醒阈值（MB） |
+| `setThreshold` | 设置三条提醒线（MB） |
 | `scheduledScanCheck` | 每周定时任务入口：只读扫描 + 是否提醒 |
 | `saveScanResult` / `savePreviewResult` / `saveOpResult` | 后台 agent 回写结果（内部用） |
 
@@ -208,7 +209,9 @@ slug 若不叫 `kong-jian-qing-li`，同步改三处硬编码，否则自保护/
 - [ ] 彻底删除需二次确认；删除后「累计已释放」增加、回收站占用减少。
 - [ ] 重复文件区块：同内容多份只推荐保留一份，其余可勾选；可省字节不与黄档双算。
 - [ ] 趋势区：扫两次后出现柱状图与增减；只有一次时显示「数据积累中」。
-- [ ] 阈值可改并保存；`scheduledScanCheck` 超阈值返回 `shouldRemind: true`，且不删任何文件。
+- [ ] 三条提醒线可改并保存；超线/暴涨在页面上方显著提醒并标扫描时间与新旧；`scheduledScanCheck` 任一提醒触发返回 `shouldRemind: true`，且不删任何文件。
+- [ ] 大文件榜：排名/所在文件夹/大小/占比正确，先看过才能勾选，勾好走回收站确认。
+- [ ] 清理账本：真省下/回收站里/已恢复三类汇总与每条状态正确。
 - [ ] 手机宽度下列表、勾选、底部操作不横向溢出；深/浅色都可读。
 - [ ] 直连不可见工作区时，后台 agent 路径能完成扫描/预览/移动并回写，界面有进度与失败提示。
 
