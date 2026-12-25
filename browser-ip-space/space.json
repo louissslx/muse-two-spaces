@@ -1,0 +1,13 @@
+{
+  "description": "A status space showing Muse's virtual machine egress IP and cloud browser egress, measurement timestamps, and a log of sites that blocked the browser.",
+  "entry": "client/dist/index.html",
+  "name": "浏览器/IP 状态",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "liu-lan-qi-ip-zhuang-tai",
+  "targets": [
+    "mobile",
+    "desktop",
+    "widget"
+  ]
+}
