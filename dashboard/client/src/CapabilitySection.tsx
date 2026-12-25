@@ -1,335 +1,13 @@
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Blocks, ChevronDown, CircleCheck, Download, ExternalLink, Pencil, SlidersHorizontal, Plus, RefreshCw, RotateCcw, Search, Trash2, TriangleAlert } from "lucide-react";
+import { Blocks, ChevronDown, CircleCheck, Download, ExternalLink, Pencil, SlidersHorizontal, Plus, RefreshCw, RotateCcw, Search, TriangleAlert } from "lucide-react";
 import { api } from "./api";
-import { CAP_OPEN_CATS_KEY, CAP_OPEN_ITEM_KEY, DUP_IGNORE_KEY, FIELDS, PinButton, Section, daysSince, fmtDateTime, fmtDay, safeHref, sessionGet, sessionSet, storageGet, storageSet, type CapabilityUpdateRequest, type Dashboard, type PinPropsFn, type SectionRefreshProp } from "./shared";
-import { CAPABILITY_CATEGORIES, CAPABILITY_ORIGINS, CAPABILITY_STATUSES, ORIGIN_ORDER, STATUS_ORDER, capabilityDomId, decisionExplanation, disabledHint, findDuplicateGroups, isApprovedRepeatBlock, latestRequestByRefKey, rollbackAvailableFor, type CapabilityCategory, type CapabilityItem, type CapabilityOrigin, type CapabilityStatus, type DuplicateGroup } from "./capabilityModel";
+import { CAP_OPEN_CATS_KEY, CAP_OPEN_ITEM_KEY, PinButton, Section, daysSince, fmtDateTime, fmtDay, safeHref, sessionGet, sessionSet, type CapabilityUpdateRequest, type Dashboard, type PinPropsFn, type SectionRefreshProp } from "./shared";
+import { EnableSwitch } from "./CapabilityControls";
+import { DuplicateMergePanel } from "./CapabilityDuplicatePanel";
+import { CapabilityForm } from "./CapabilityForm";
+import { CAPABILITY_CATEGORIES, CAPABILITY_ORIGINS, ORIGIN_ORDER, STATUS_ORDER, capabilityDomId, decisionExplanation, disabledHint, findDuplicateGroups, latestRequestByRefKey, rollbackAvailableFor, type CapabilityCategory, type CapabilityItem, type CapabilityOrigin } from "./capabilityModel";
 
-function EnableSwitch({
-  enabled,
-  label,
-  onToggle,
-  disabled,
-}: {
-  enabled: boolean;
-  label: string;
-  onToggle: () => void;
-  disabled?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={enabled}
-      aria-label={label}
-      onClick={onToggle}
-      disabled={disabled}
-      className={`relative h-6 w-11 shrink-0 rounded-full transition-colors disabled:opacity-50 ${
-        enabled ? "bg-[var(--accent)]" : "bg-[var(--border)]"
-      }`}
-      style={{ minHeight: "1.5rem" }}
-    >
-      <span
-        aria-hidden
-        className="absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all"
-        style={{ left: enabled ? "1.375rem" : "0.125rem" }}
-      />
-    </button>
-  );
-}
-
-// Honest wording for what the switch actually does per origin, including
-// the pending → executed linkage for custom skills / GitHub installs.
-
-function DuplicateGroupCard({
-  group,
-  onChanged,
-  onIgnore,
-  onMerged,
-}: {
-  group: DuplicateGroup;
-  onChanged: () => void;
-  onIgnore: (key: string) => void;
-  onMerged: (message: string) => void;
-}) {
-  const eligibleKeeps = group.items.some((i) => !i.standalone)
-    ? group.items.filter((i) => !i.standalone)
-    : group.items;
-  const [keepRefKey, setKeepRefKey] = useState<string>(
-    () =>
-      [...eligibleKeeps].sort((a, b) => b.useCount - a.useCount)[0]?.refKey ?? "",
-  );
-  const keep = group.items.find((i) => i.refKey === keepRefKey) ?? eligibleKeeps[0];
-  const dropCandidates = group.items.filter(
-    (i) => i !== keep && i.standalone && i.registryRows.length > 0,
-  );
-  const undroppable = group.items.filter((i) => i !== keep && !i.standalone);
-  const [selectedDrops, setSelectedDrops] = useState<Set<string>>(
-    () => new Set(dropCandidates.map((i) => i.refKey)),
-  );
-  const [mergeExtraRows, setMergeExtraRows] = useState(true);
-  const [confirmed, setConfirmed] = useState(false);
-  const [error, setError] = useState("");
-  const merge = useMutation({
-    mutationFn: (args: {
-      keepRefKey: string;
-      dropRefKeys: string[];
-      preview: Array<{ refKey: string; updatedAt: string | null }>;
-    }) => api.mergeCapabilities(args),
-    onSuccess: (result) => {
-      setError("");
-      // Success text lives in the panel, not this card: the group
-      // disappears as soon as fresh data lands, and a message inside
-      // the card would vanish with it before being read.
-      onMerged(
-        `已合并 ${result.mergedCount} 条登记，使用记录共 ${result.useCount} 次${
-          result.pendingDisable ? "，停用待真正执行的状态保留着" : ""
-        }。`,
-      );
-      onChanged();
-    },
-    onError: (err) => setError(err.message),
-  });
-  if (!keep) return null;
-  const keepRegistryRefKey = keep.registryRefKey ?? keep.refKey;
-  const extraRows = keep.registryRows.filter((r) => r.refKey !== keepRegistryRefKey);
-  const selectedItems = dropCandidates.filter((i) => selectedDrops.has(i.refKey));
-  const dropRows = [
-    ...(mergeExtraRows ? extraRows : []),
-    ...selectedItems.flatMap((i) => i.registryRows),
-  ];
-  const dropRefKeys = dropRows.map((r) => r.refKey);
-  const keepRow = keep.registryRows.find((r) => r.refKey === keepRegistryRefKey);
-  const resultName = keep.standalone
-    ? (keepRow?.name ?? dropRows.find((r) => r.name)?.name ?? keep.name)
-    : keep.name;
-  const resultUseCount =
-    keep.useCount + selectedItems.reduce((sum, i) => sum + i.useCount, 0);
-  const allRows = [...keep.registryRows, ...selectedItems.flatMap((i) => i.registryRows)];
-  const resultDisabled = allRows.some((r) => r.disabled) || keep.disabled;
-  const resultPending =
-    resultDisabled &&
-    allRows.some((r) => r.disabled && !r.disableExecutedAt);
-  const canMerge = dropRefKeys.length > 0 && confirmed && !merge.isPending;
-  const submit = () => {
-    if (!canMerge) return;
-    merge.mutate({
-      keepRefKey: keepRegistryRefKey,
-      dropRefKeys,
-      preview: [
-        { refKey: keepRegistryRefKey, updatedAt: keepRow?.updatedAt ?? null },
-        ...dropRows.map((r) => ({ refKey: r.refKey, updatedAt: r.updatedAt })),
-      ],
-    });
-  };
-  const itemLine = (item: CapabilityItem) =>
-    `${item.name} · ${item.origin} · ${item.category} · 用过 ${item.useCount} 次${
-      item.disabled ? " · 已停用" : ""
-    }${item.registryRows.length > 1 ? ` · 并了 ${item.registryRows.length} 条登记` : ""}`;
-  return (
-    <div className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--bg)] p-3">
-      <p className="text-sm font-medium">
-        疑似重复：{group.items.map((i) => i.name).join(" / ")}
-      </p>
-      <p className="mt-0.5 text-xs text-[var(--dim)]">
-        判断依据：{group.reasons.join("、")}。先预览，确认是同一个能力再合并。
-      </p>
-      <fieldset className="mt-2">
-        <legend className="text-xs font-medium text-[var(--dim)]">保留哪一张卡</legend>
-        <div className="mt-1 space-y-1">
-          {eligibleKeeps.map((item) => (
-            <label key={item.refKey} className="flex items-start gap-2 text-sm">
-              <input
-                type="radio"
-                aria-label={`保留${item.name}`}
-                name={`keep-${group.key}`}
-                checked={keep.refKey === item.refKey}
-                onChange={() => {
-                  setKeepRefKey(item.refKey);
-                  setConfirmed(false);
-                }}
-                className="mt-1"
-              />
-              <span>{itemLine(item)}</span>
-            </label>
-          ))}
-        </div>
-      </fieldset>
-      {(dropCandidates.length > 0 || extraRows.length > 0) && (
-        <fieldset className="mt-2">
-          <legend className="text-xs font-medium text-[var(--dim)]">
-            合并掉哪些登记（使用记录和备注并入保留项，登记本身删除）
-          </legend>
-          <div className="mt-1 space-y-1">
-            {extraRows.length > 0 && (
-              <label className="flex items-start gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  aria-label="合并保留卡上多余的登记"
-                  checked={mergeExtraRows}
-                  onChange={(e) => {
-                    setMergeExtraRows(e.target.checked);
-                    setConfirmed(false);
-                  }}
-                  className="mt-1"
-                />
-                <span>
-                  保留卡上多余的 {extraRows.length} 条登记（
-                  {extraRows.map((r) => r.name ?? r.refKey).join("、")}）
-                </span>
-              </label>
-            )}
-            {dropCandidates.map((item) => (
-              <label key={item.refKey} className="flex items-start gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  aria-label={`合并掉${item.name}的登记`}
-                  checked={selectedDrops.has(item.refKey)}
-                  onChange={(e) => {
-                    setSelectedDrops((prev) => {
-                      const next = new Set(prev);
-                      if (e.target.checked) next.add(item.refKey);
-                      else next.delete(item.refKey);
-                      return next;
-                    });
-                    setConfirmed(false);
-                  }}
-                  className="mt-1"
-                />
-                <span>{itemLine(item)}</span>
-              </label>
-            ))}
-          </div>
-        </fieldset>
-      )}
-      {undroppable.length > 0 && (
-        <p className="mt-2 text-xs text-[var(--warn)]">
-          {undroppable.map((i) => i.name).join("、")}
-          是快照派生的卡，合并删不掉它（刷新还会回来），只能合并上面勾选的登记。
-        </p>
-      )}
-      <p className="mt-2 rounded-lg bg-[var(--surface)] px-3 py-2 text-xs leading-5 text-[var(--dim)]">
-        合并后预览：保留「{resultName}」，使用记录共 {resultUseCount} 次
-        {resultDisabled
-          ? resultPending
-            ? "，保持已停用且待真正执行（不会因合并丢失待办）"
-            : "，保持已停用"
-          : "，保持启用"}
-        ；备注拼接保留，分类/来历以保留项为准、缺的从被合并项补。
-      </p>
-      <label className="mt-2 flex items-start gap-2 text-sm">
-        <input
-          type="checkbox"
-          aria-label="我确认这些是同一个能力"
-          checked={confirmed}
-          onChange={(e) => setConfirmed(e.target.checked)}
-          className="mt-1"
-        />
-        <span>我确认这些是同一个能力，不是两个不同的东西</span>
-      </label>
-      {error && (
-        <p role="alert" className="mt-2 text-sm text-red-500">
-          没合并成：{error}
-        </p>
-      )}
-      <div className="mt-2 flex flex-wrap gap-2">
-        <button
-          type="button"
-          disabled={!canMerge}
-          onClick={submit}
-          className="rounded-full bg-[var(--accent)] px-4 py-1.5 text-sm font-medium text-[var(--on-accent)] disabled:opacity-50"
-        >
-          {merge.isPending ? "合并中…" : "确认合并"}
-        </button>
-        <button
-          type="button"
-          onClick={() => onIgnore(group.key)}
-          className="rounded-full border border-[var(--border)] px-4 py-1.5 text-sm text-[var(--dim)]"
-        >
-          不是重复，忽略这组
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function DuplicateMergePanel({
-  groups,
-  onChanged,
-}: {
-  groups: DuplicateGroup[];
-  onChanged: () => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [ignored, setIgnored] = useState<Set<string>>(() => {
-    try {
-      const parsed: unknown = JSON.parse(storageGet(DUP_IGNORE_KEY) ?? "[]");
-      return new Set(
-        Array.isArray(parsed)
-          ? parsed.filter((v): v is string => typeof v === "string")
-          : [],
-      );
-    } catch {
-      return new Set();
-    }
-  });
-  const [mergedMessage, setMergedMessage] = useState("");
-  const visibleGroups = groups.filter((g) => !ignored.has(g.key));
-  if (visibleGroups.length === 0) {
-    return mergedMessage ? (
-      <p
-        role="status"
-        className="mb-3 rounded-[var(--radius)] bg-[var(--good-bg)] px-4 py-2.5 text-sm font-medium text-[var(--good)]"
-      >
-        {mergedMessage}
-      </p>
-    ) : null;
-  }
-  const ignore = (key: string) => {
-    setIgnored((prev) => {
-      const next = new Set(prev).add(key);
-      storageSet(DUP_IGNORE_KEY, JSON.stringify([...next].slice(-100)));
-      return next;
-    });
-  };
-  return (
-    <div className="mb-3 rounded-[var(--radius)] bg-[var(--warn-bg)] px-4 py-3">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-center gap-1.5 text-left text-sm font-medium text-[var(--warn)]"
-        style={{ minHeight: "1.5rem" }}
-      >
-        <TriangleAlert size={15} className="shrink-0" />
-        发现 {visibleGroups.length} 组疑似重复登记，点开预览合并
-        <ChevronDown size={15} className={`ml-auto shrink-0 ${open ? "rotate-180" : ""}`} />
-      </button>
-      {mergedMessage && (
-        <p role="status" className="mt-1.5 text-sm font-medium text-[var(--good)]">
-          {mergedMessage}
-        </p>
-      )}
-      {open && (
-        <div className="mt-2 space-y-2">
-          {visibleGroups.map((group) => (
-            <DuplicateGroupCard
-              key={group.key}
-              group={group}
-              onChanged={onChanged}
-              onIgnore={ignore}
-              onMerged={setMergedMessage}
-            />
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-// 已拍板处理过、又被同一个问题拦住而停下的请求：不用再点
-// 继续/重试，一键更新也不重排（防反复拍板，2026-12-25 实测：
-// 点继续后处理中，关掉重开又变回待拍板）。
 
 export function CapabilitySection({
   capabilities,
@@ -375,6 +53,7 @@ export function CapabilitySection({
   const [showFilters, setShowFilters] = useState(false);
   // 展开状态从 sessionStorage 恢复：页面被重载也不丢展开项
   // （更新闪回的兜底，见 SCROLL_KEY 注释）。
+  const [shownByCat, setShownByCat] = useState<Record<string, number>>({});
   const [openCats, setOpenCats] = useState<Set<string>>(() => {
     try {
       const saved: unknown = JSON.parse(sessionGet(CAP_OPEN_CATS_KEY) ?? "[]");
@@ -750,7 +429,7 @@ export function CapabilitySection({
   const decisionItems = updateItems.filter(
     (c) =>
       requestForItem(c)?.status === "needs_decision" &&
-      !isApprovedRepeatBlock(requestForItem(c)),
+      !(requestForItem(c)?.approvedRepeatBlock ?? false),
   );
   // 已拍板处理过又被同一问题拦住的失败项不进一键重排，免得
   // 转一圈又停回来让你重点（防反复拍板）。
@@ -758,7 +437,7 @@ export function CapabilitySection({
     (c) =>
       c.updateStatus === "update_available" &&
       requestForItem(c)?.status === "failed" &&
-      !isApprovedRepeatBlock(requestForItem(c)),
+      !(requestForItem(c)?.approvedRepeatBlock ?? false),
   );
   const readyUpdateItems = updateItems.filter((c) => {
     if (c.updateStatus !== "update_available") return false;
@@ -1184,6 +863,7 @@ export function CapabilitySection({
           if (group.length === 0) return null;
           const catDisabled = group[0]?.categoryDisabled ?? false;
           const open = (filtering || openCats.has(c)) && !closedCats.has(c);
+          const shown = filtering ? group.length : (shownByCat[c] ?? 30);
           const warnCount = group.filter(
             (i) =>
               i.updateStatus === "update_available" ||
@@ -1246,7 +926,7 @@ export function CapabilitySection({
               </div>
               {open && (
                 <ul className="divide-y divide-[var(--border)] border-t border-[var(--border)]">
-                  {group.map((item) => {
+                  {group.slice(0, shown).map((item) => {
                     const itemOpen = openItem === item.refKey;
                     const itemRequest = requestForItem(item);
                     const itemUpdateRefKey = updateRefKeyForItem(item);
@@ -1258,7 +938,7 @@ export function CapabilitySection({
                       itemRequest?.status === "queued" ||
                       itemRequest?.status === "processing";
                     const itemApprovedRepeatBlock =
-                      isApprovedRepeatBlock(itemRequest);
+                      itemRequest?.approvedRepeatBlock ?? false;
                     const itemNeedsDecision =
                       itemRequest?.status === "needs_decision" &&
                       !itemApprovedRepeatBlock;
@@ -1794,311 +1474,17 @@ export function CapabilitySection({
                   })}
                 </ul>
               )}
+              {open && group.length > shown && (
+                <button type="button"
+                  onClick={() => setShownByCat((prev) => ({ ...prev, [c]: shown + 30 }))}
+                  className="mb-3 rounded-full bg-[var(--surface-alt)] px-3.5 py-1.5 text-sm font-medium">
+                  显示更多（还剩 {group.length - shown} 项）
+                </button>
+              )}
             </div>
           );
         })
       )}
     </Section>
-  );
-}
-
-
-function ChipRadioGroup<T extends string>({
-  label,
-  name,
-  options,
-  value,
-  onChange,
-}: {
-  label: string;
-  name: string;
-  options: readonly T[];
-  value: T;
-  onChange: (next: T) => void;
-}) {
-  return (
-    <fieldset>
-      <legend className="mb-1 text-xs text-[var(--dim)]">{label}</legend>
-      <div className="flex flex-wrap gap-1.5">
-        {options.map((option) => (
-          <label key={option} className="relative cursor-pointer">
-            <input
-              type="radio"
-              name={name}
-              value={option}
-              aria-label={`${label}：${option}`}
-              checked={value === option}
-              onChange={() => onChange(option)}
-              className="peer absolute inset-0 h-full w-full cursor-pointer appearance-none bg-transparent"
-            />
-            <span className="inline-flex min-h-10 items-center rounded-full border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 text-sm text-[var(--dim)] peer-checked:border-transparent peer-checked:bg-[var(--accent)] peer-checked:font-medium peer-checked:text-[var(--on-accent)] peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--accent)] peer-focus-visible:ring-offset-1">
-              {option}
-            </span>
-          </label>
-        ))}
-      </div>
-    </fieldset>
-  );
-}
-
-function CapabilityForm({
-  initial,
-  onDone,
-  onChanged,
-}: {
-  initial: CapabilityItem | null;
-  onDone: () => void;
-  onChanged: () => void;
-}) {
-  const [name, setName] = useState(initial?.name ?? "");
-  const [category, setCategory] = useState<CapabilityCategory>(
-    initial?.category ?? "系统与工具",
-  );
-  const [origin, setOrigin] = useState<CapabilityOrigin>(
-    initial?.origin ?? "GitHub外装",
-  );
-  const [status, setStatus] = useState<CapabilityStatus>(initial?.status ?? "偶尔");
-  const [description, setDescription] = useState(initial?.description ?? "");
-  const [sourceUrl, setSourceUrl] = useState(initial?.sourceUrl ?? "");
-  const [installedAt, setInstalledAt] = useState(initial?.installedAt ?? "");
-  const [version, setVersion] = useState(initial?.version ?? "");
-  const [note, setNote] = useState(initial?.note ?? "");
-  const [formError, setFormError] = useState("");
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const formId = useId().replace(/[^a-zA-Z0-9]/g, "");
-
-  const save = useMutation({
-    mutationFn: () => {
-      // Editing a snapshot-derived item: fields still equal to the
-      // derived default are omitted, so saving (say) a note does not
-      // freeze the snapshot's name/category/description into the
-      // registry where later snapshot updates could never reach them.
-      // Status is omitted when it is the usage-derived value, so the
-      // registered estimate underneath is not overwritten either.
-      const derived = initial && !initial.standalone ? initial.derived : null;
-      return api.upsertCapability({
-        refKey: initial ? (initial.registryRefKey ?? initial.refKey) : "",
-        fields: {
-          ...(derived && name.trim() === derived.name
-            ? {}
-            : { name: name.trim() }),
-          ...(derived && category === derived.category ? {} : { category }),
-          ...(derived && origin === derived.origin ? {} : { origin }),
-          ...(derived && description.trim() === derived.description
-            ? {}
-            : { description: description.trim() }),
-          sourceUrl: sourceUrl.trim(),
-          installedAt,
-          version: version.trim(),
-          ...(initial && initial.useCount > 0 && status === initial.status
-            ? {}
-            : { status }),
-          note: note.trim(),
-        },
-      });
-    },
-    onSuccess: () => {
-      onChanged();
-      onDone();
-    },
-    onError: (error) => setFormError(error.message),
-  });
-  const remove = useMutation({
-    // Delete every registry row behind the card: deleting only the
-    // first left the other rows' overrides/usage in place, so
-    // 恢复默认 did not actually restore defaults on merged cards.
-    mutationFn: async () => {
-      const refKeys = initial?.registryRows.map((r) => r.refKey) ?? [];
-      for (const refKey of refKeys) {
-        await api.deleteCapability({ refKey });
-      }
-    },
-    onSuccess: () => {
-      onChanged();
-      onDone();
-    },
-    onError: (error) => setFormError(error.message),
-  });
-
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    if (!name.trim()) {
-      setFormError("先填个名称");
-      return;
-    }
-    save.mutate();
-  };
-
-  const inputClass =
-    "w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-sm";
-  const labelClass = "mb-1 block text-xs text-[var(--dim)]";
-
-  return (
-    <form
-      onSubmit={submit}
-      className="mt-3 space-y-2.5 rounded-[var(--radius)] bg-[var(--surface)] p-4"
-      aria-label={initial ? `编辑${initial.name}` : "登记新能力"}
-    >
-      <p className="text-sm font-semibold">
-        {initial ? `编辑「${initial.name}」` : "登记新能力"}
-      </p>
-      <div>
-        <label htmlFor={`cap-${formId}-name`} className={labelClass}>
-          名称
-        </label>
-        <input
-          id={`cap-${formId}-name`}
-          {...FIELDS.upsertCapability.fields.name}
-          aria-label="能力名称"
-          placeholder="比如：示例视频编辑器"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          className={inputClass}
-        />
-      </div>
-      <ChipRadioGroup
-        label="用途分类"
-        name={`cap-${formId}-category`}
-        options={CAPABILITY_CATEGORIES}
-        value={category}
-        onChange={setCategory}
-      />
-      <ChipRadioGroup
-        label="来历"
-        name={`cap-${formId}-origin`}
-        options={CAPABILITY_ORIGINS}
-        value={origin}
-        onChange={setOrigin}
-      />
-      <ChipRadioGroup
-        label="状态"
-        name={`cap-${formId}-status`}
-        options={CAPABILITY_STATUSES}
-        value={status}
-        onChange={setStatus}
-      />
-      <div>
-        <label htmlFor={`cap-${formId}-desc`} className={labelClass}>
-          一句话用途
-        </label>
-        <input
-          id={`cap-${formId}-desc`}
-          {...FIELDS.upsertCapability.fields.description}
-          aria-label="一句话用途"
-          placeholder="它是干什么的"
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-          className={inputClass}
-        />
-      </div>
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        <div>
-          <label htmlFor={`cap-${formId}-date`} className={labelClass}>
-            安装/连接日期
-          </label>
-          <input
-            id={`cap-${formId}-date`}
-            {...FIELDS.upsertCapability.fields.installedAt}
-            type="date"
-            aria-label="安装或连接日期"
-            value={installedAt}
-            onChange={(e) => setInstalledAt(e.target.value)}
-            className={inputClass}
-          />
-        </div>
-        <div>
-          <label htmlFor={`cap-${formId}-version`} className={labelClass}>
-            版本
-          </label>
-          <input
-            id={`cap-${formId}-version`}
-            {...FIELDS.upsertCapability.fields.version}
-            aria-label="版本"
-            placeholder="比如 v0.2.13"
-            value={version}
-            onChange={(e) => setVersion(e.target.value)}
-            className={inputClass}
-          />
-        </div>
-      </div>
-      <div>
-        <label htmlFor={`cap-${formId}-source`} className={labelClass}>
-          来源链接
-        </label>
-        <input
-          id={`cap-${formId}-source`}
-          {...FIELDS.upsertCapability.fields.sourceUrl}
-          aria-label="来源链接"
-          placeholder="https://github.com/…（可不填）"
-          value={sourceUrl}
-          onChange={(e) => setSourceUrl(e.target.value)}
-          className={inputClass}
-        />
-      </div>
-      <div>
-        <label htmlFor={`cap-${formId}-note`} className={labelClass}>
-          备注
-        </label>
-        <input
-          id={`cap-${formId}-note`}
-          {...FIELDS.upsertCapability.fields.note}
-          aria-label="备注"
-          placeholder="限制、装在哪、注意事项（可不填）"
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-          className={inputClass}
-        />
-      </div>
-      {formError && (
-        <p role="alert" className="text-sm text-red-500">
-          {formError}
-        </p>
-      )}
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="submit"
-          disabled={save.isPending}
-          className="rounded-full bg-[var(--accent)] px-4 py-1.5 text-sm font-medium text-[var(--on-accent)] disabled:opacity-50"
-        >
-          {save.isPending ? "保存中…" : initial ? "保存" : "登记"}
-        </button>
-        <button
-          type="button"
-          onClick={onDone}
-          className="rounded-full border border-[var(--border)] px-4 py-1.5 text-sm"
-        >
-          取消
-        </button>
-        {initial && initial.registryRows.length > 0 &&
-          (confirmDelete ? (
-            <>
-              <button
-                type="button"
-                onClick={() => remove.mutate()}
-                disabled={remove.isPending}
-                className="rounded-full bg-red-600 px-3.5 py-1.5 text-sm font-medium text-white disabled:opacity-50"
-              >
-                {initial.standalone ? "确认删除登记" : "确认恢复默认"}
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmDelete(false)}
-                className="rounded-full border border-[var(--border)] px-3.5 py-1.5 text-sm"
-              >
-                再想想
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setConfirmDelete(true)}
-              className="ml-auto inline-flex items-center gap-1 text-sm text-red-500"
-            >
-              <Trash2 size={15} />
-              {initial.standalone ? "删除登记" : "恢复默认"}
-            </button>
-          ))}
-      </div>
-    </form>
   );
 }

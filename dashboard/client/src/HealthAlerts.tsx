@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ChevronDown, CircleCheck, TriangleAlert } from "lucide-react";
 import { fmtBytes, fmtDateTime, fmtDay, refreshErrorText, spaceHealth, type Dashboard, type Snapshot } from "./shared";
 import { fmtPct, fmtTokens, githubResetText } from "./QuotaSection";
-import { capabilityDomId, isApprovedRepeatBlock, type CapabilityItem } from "./capabilityModel";
+import { capabilityDomId, type CapabilityItem } from "./capabilityModel";
 
 export interface HealthAlert {
   // green = 好消息（服务恢复连接），不进页签角标计数。
@@ -275,7 +275,7 @@ export function buildHealthAlerts(
     const req = c.updateRequest;
     if (
       req &&
-      isApprovedRepeatBlock(req) &&
+      (req?.approvedRepeatBlock ?? false) &&
       c.updateStatus === "update_available"
     ) {
       alerts.push({

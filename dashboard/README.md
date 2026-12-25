@@ -40,12 +40,23 @@
 - 登记能力的分类/来历/状态是胶囊单选，不用原生下拉；搜索、筛选、沉底排序、防重复点击；
 - 操作失败原地报错可重试，不静默、不假装成功。
 
+## 代码结构
+- `client/src/App.tsx`：页签外壳与状态装配；
+- `client/src/shared.tsx`：共享组件与 actionFields 宏；
+- `client/src/QuotaSection.tsx` / `HealthAlerts.tsx` / `OverviewSections.tsx`：额度、健康告警、总览分区；
+- `client/src/capabilityModel.ts`：能力库数据模型与示例登记；
+- `client/src/CapabilitySection.tsx`：能力库界面（分类、开关、更新、分页）；
+- `client/src/CapabilityControls.tsx` / `CapabilityDuplicatePanel.tsx` / `CapabilityForm.tsx`：能力库开关、去重合并面板、登记表单；
+- `client/src/FilesSections.tsx`：文件占用分区；
+- `server/src/actions.ts`：actions 路由与胶水；`server/src/prompts.ts`：种子数据与刷新采集指令；
+- `server/src/quotaHelpers.ts` / `serviceEvents.ts` / `capabilityUpdates.ts`：额度 schema、服务掉线事件、能力更新队列。
+
 ## 安装（给你的 Muse）
 
 1. 新建 TypeScript 空间，slug 建议 `muse-yi-biao-pan`；
 2. 把本目录文件按结构原样放入，覆盖脚手架同名文件（`space.json` 保留平台字段）；
-3. 示例名称改成你自己的：搜索替换 `server/src/actions.ts` 与 `client/src/App.tsx` 中的示例占位（`your-github-account`、`your-github-account-2`、`example-tool`、`example-message-bridge`、`example-video-skill`、`example-project-space`、`example-message-watch`、`EXPECTED_CONNECTED` 等）；
-4. **改名注意**：若 slug 不叫 `muse-yi-biao-pan`，需全局替换 `space.json`、`package.json`、`client/index.html`、`client/src/App.tsx`（`localStorage` 键）与 `server/src/actions.ts` 中的 `muse-yi-biao-pan`；
+3. 示例名称改成你自己的：搜索替换 `server/src/prompts.ts`（服务端种子与采集指令）与 `client/src/capabilityModel.ts`（能力库示例登记）中的示例占位（`your-github-account`、`your-github-account-2`、`example-tool`、`example-message-bridge`、`example-video-skill`、`example-project-space`、`example-message-watch`、`EXPECTED_CONNECTED` 等）；
+4. **改名注意**：若 slug 不叫 `muse-yi-biao-pan`，需全局替换 `space.json`、`package.json`、`client/index.html`、`client/src/App.tsx`（`localStorage` 键）与 `server/src/prompts.ts` 中的 `muse-yi-biao-pan`；
 5. **可选依赖说明**：GitHub Actions 额度自动采集需要你自行准备 `~/workspace/tools/github-quota/github_quota.py`（本仓库未附带）；没有该脚本不影响安装与其他功能，刷新时会如实标未配置；
 6. 装依赖（`bun install`，重新生成 `bun.lock`）、构建、打开，点「全部刷新」采集现况；
 7. 每日自动刷新：建一个每天上午的定时任务（建议任务 ID：`muse-dashboard-daily-refresh`），调用全量刷新 action `refreshDashboard`（顺带处理超时更新请求与待停用检查），空间本身不带定时器。

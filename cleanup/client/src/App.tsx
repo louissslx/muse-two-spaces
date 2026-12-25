@@ -290,10 +290,10 @@ export function App() {
     } catch { /* private mode */ }
   }, [theme]);
 
-  // Undo toast auto-dismisses after 8 seconds.
+  // Undo toast stays 15 seconds so the undo button is reachable.
   useEffect(() => {
     if (!notice?.undoTrashIds?.length) return;
-    const timer = setTimeout(() => setNotice(null), 8000);
+    const timer = setTimeout(() => setNotice(null), 15000);
     return () => clearTimeout(timer);
   }, [notice]);
 
@@ -496,6 +496,15 @@ export function App() {
       afterOp("已彻底删除，释放")(r);
       setTrashSelected(new Set());
     },
+    onError: opError,
+    onSettled: invalidate,
+  });
+
+  const reconcile = useMutation({
+    mutationFn: () => withTimeout(api.reconcileTrash({}), 60000, "回收站对账"),
+    onSuccess: (r) => showNotice(r.restricted
+      ? "这次没看清回收站磁盘，未做对账（不会误删）。"
+      : `对账完成：磁盘 ${r.physical} 项，补登 ${r.registered} 项，清幽灵行 ${r.ghostsCleared} 项，未删除任何文件。`),
     onError: opError,
     onSettled: invalidate,
   });
@@ -937,7 +946,7 @@ export function App() {
                 }}
                 className="shrink-0 rounded-full bg-[var(--accent)] px-3.5 py-1 font-semibold text-[var(--on-accent)]"
               >
-                撤销
+                撤销本次移入
               </button>
             )}
             <button
@@ -1308,6 +1317,8 @@ export function App() {
             onPreview={openTrashPreview}
             onSelectIds={(ids) => setTrashSelected(new Set(ids))}
             onClearSelection={() => setTrashSelected(new Set())}
+            onReconcile={() => reconcile.mutate()}
+            reconciling={reconcile.isPending}
           />
         )}
 

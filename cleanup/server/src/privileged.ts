@@ -109,7 +109,12 @@ export const Contracts = definePrivilegedContracts({
     }),
     response: z.object({
       results: z.array(
-        z.object({ trashPath: z.string(), ok: z.boolean(), error: z.string().nullable() }),
+        z.object({
+          trashPath: z.string(),
+          ok: z.boolean(),
+          error: z.string().nullable(),
+          restoredPath: z.string().nullable().default(null),
+        }),
       ),
     }),
     timeoutMs: 180000,
@@ -127,6 +132,22 @@ export const Contracts = definePrivilegedContracts({
       ),
     }),
     timeoutMs: 180000,
+  },
+  listTrash: {
+    request: z.object({}),
+    response: z.object({
+      restricted: z.boolean(),
+      entries: z.array(
+        z.object({
+          trashPath: z.string(),
+          name: z.string(),
+          kind: z.enum(["file", "dir"]),
+          size: z.number(),
+          mtimeMs: z.number(),
+        }),
+      ),
+    }),
+    timeoutMs: 60000,
   },
 });
 
@@ -224,6 +245,8 @@ const BLOCKED_ROOTS = new Set([
 const PROTECTED_SEGMENTS = new Set(rules.protectedSegments);
 const SPACE_BUILD_SEG = new RegExp(rules.spaceBuildSegPattern, "i");
 const SPACE_ALLOWED_UNITS = new Set(rules.spaceAllowedUnits);
+const PROTECTED_PROJECTS = new Set(rules.protectedProjects);
+const CAUTION_TOOL_DIRS = rules.cautionToolDirs;
 const CREDENTIAL_NAME = new RegExp(rules.credentialNamePattern, "i");
 const DEEP_EXEMPT = new RegExp(rules.deepExemptPattern, "i");
 const DEEP_CREDENTIAL = new RegExp(rules.deepCredentialPattern, "i");
@@ -273,10 +296,12 @@ async function collectReferenced(): Promise<Referenced> {
         docs.push(await readTextSafe(path.join(baseDir, e.name, docName)));
     }
   }
-  const starDir = path.join(WS, "example-project");
-  for (const e of await readdir(starDir, { withFileTypes: true }).catch(() => [])) {
-    if (e.isFile() && e.name.endsWith(".md"))
-      docs.push(await readTextSafe(path.join(starDir, e.name)));
+  for (const project of rules.protectedProjects) {
+    const projectDir = path.join(WS, project);
+    for (const e of await readdir(projectDir, { withFileTypes: true }).catch(() => [])) {
+      if (e.isFile() && e.name.endsWith(".md"))
+        docs.push(await readTextSafe(path.join(projectDir, e.name)));
+    }
   }
   const all = docs.join("\n");
   const re = /(?:~\/|\/home\/[^/\s"'`]+\/)?(workspace\/[^\s"'`，。、；：（()）】」<>]+)/g;
@@ -295,9 +320,11 @@ async function collectReferenced(): Promise<Referenced> {
     const raw = (m[1] ?? "").replace(/[.,;:]+$/, "");
     if (raw && path.extname(raw)) files.add(path.join(HOME, raw));
   }
-  const assetsDir = path.join(starDir, "assets");
-  for (const e of await readdir(assetsDir, { withFileTypes: true }).catch(() => [])) {
-    if (e.isFile() && all.includes(e.name)) assetNames.add(e.name);
+  for (const project of rules.protectedProjects) {
+    const assetsDir = path.join(WS, project, "assets");
+    for (const e of await readdir(assetsDir, { withFileTypes: true }).catch(() => [])) {
+      if (e.isFile() && all.includes(e.name)) assetNames.add(e.name);
+    }
   }
   return { files, dirs, assetNames };
 }
@@ -342,9 +369,9 @@ function makeIsProtected(ref: Referenced): (abs: string) => boolean {
       if (["files", "hidden_files", "GOAL.md", "references", "briefs", "crons"].includes(relSegs[2] ?? ""))
         return true;
     }
-    if (relSegs[0] === "example-project" && relSegs.length === 2 && abs.endsWith(".md")) return true;
+    if (PROTECTED_PROJECTS.has(relSegs[0] ?? "") && relSegs.length === 2 && abs.endsWith(".md")) return true;
     if (
-      relSegs[0] === "example-project" &&
+      PROTECTED_PROJECTS.has(relSegs[0] ?? "") &&
       relSegs[1] === "assets" &&
       relSegs.length === 3 &&
       ref.assetNames.has(path.basename(abs))
@@ -622,7 +649,7 @@ function fileRule(
     if (isMedia)
       return { tier: "yellow", category: "媒体库素材", reason: "媒体库里的素材，先预览确认还要不要" };
   }
-  if (top === "example-project" && segs[1] === "assets" && isMedia)
+  if (PROTECTED_PROJECTS.has(top) && segs[1] === "assets" && isMedia)
     return {
       tier: "yellow",
       category: "项目素材（未被引用）",
@@ -630,7 +657,7 @@ function fileRule(
     };
   if (top === "your_files" && isMedia)
     return { tier: "yellow", category: "你的文件", reason: "你文件区里的媒体，先预览确认" };
-  if (top === "example-tool" && segs[1] === "test-output")
+  if (CAUTION_TOOL_DIRS.some((t) => top === t.dir && segs[1] === t.subdir))
     return { tier: "yellow", category: "测试输出", reason: "工具测试时产生的输出文件" };
   if ((top === "voice" || top === "voices") && isMedia)
     return { tier: "yellow", category: "语音素材", reason: "语音素材，先预览确认" };
@@ -1353,20 +1380,52 @@ export const handlers = definePrivilegedHandlers(Contracts, {
         const dest = normalize(item.originalPath);
         if (dest !== item.originalPath.replace(/\/+$/, ""))
           throw new Error("原位置路径不规范，已拒绝恢复");
-        if (BLOCKED_ROOTS.has(dest) || !SCAN_ROOTS.some((r) => isStrictlyUnder(dest, r)))
-          throw new Error("原位置不在可恢复范围内，已拒绝");
-        if (makeIsProtected(ref)(dest))
-          throw new Error("原位置现在是受保护位置，已拒绝恢复");
+        // Reconcile-registered orphans have originalPath === trashPath;
+        // TRASH_ROOT is outside SCAN_ROOTS, so route them straight to
+        // ~/workspace/restored/<basename> instead of rejecting.
+        const isOrphan = dest === trashPath;
+        if (!isOrphan) {
+          if (BLOCKED_ROOTS.has(dest) || !SCAN_ROOTS.some((r) => isStrictlyUnder(dest, r)))
+            throw new Error("原位置不在可恢复范围内，已拒绝");
+          if (makeIsProtected(ref)(dest))
+            throw new Error("原位置现在是受保护位置，已拒绝恢复");
+        }
         if (CREDENTIAL_NAME.test(path.basename(dest)))
           throw new Error("原位置是凭证类文件名，已拒绝恢复");
-        await movePathExclusive(trashPath, dest);
+        let finalDest = dest;
+        if (isOrphan) {
+          finalDest = path.join(WS, "restored", path.basename(dest));
+          if (await lstat(finalDest).catch(() => null)) {
+            const ext = path.extname(finalDest);
+            const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
+            finalDest = ext
+              ? finalDest.slice(0, -ext.length) + `-${stamp}` + ext
+              : `${finalDest}-${stamp}`;
+          }
+        } else if (await lstat(dest).catch(() => null)) {
+          // Conflict isolation: never overwrite; restore under
+          // ~/workspace/restored/<relative path>, timestamp on clash.
+          const rel = isUnder(dest, WS)
+            ? path.relative(WS, dest)
+            : path.relative(HOME, dest).replace(/^\.\.(\/|$)/, "");
+          finalDest = path.join(WS, "restored", rel);
+          if (await lstat(finalDest).catch(() => null)) {
+            const ext = path.extname(finalDest);
+            const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
+            finalDest = ext
+              ? finalDest.slice(0, -ext.length) + `-${stamp}` + ext
+              : `${finalDest}-${stamp}`;
+          }
+        }
+        await movePathExclusive(trashPath, finalDest);
         await rm(path.dirname(trashPath), { recursive: false }).catch(() => {});
-        results.push({ trashPath: item.trashPath, ok: true, error: null });
+        results.push({ trashPath: item.trashPath, ok: true, error: null, restoredPath: finalDest });
       } catch (err) {
         results.push({
           trashPath: item.trashPath,
           ok: false,
           error: err instanceof Error ? err.message : "恢复失败",
+          restoredPath: null,
         });
       }
     }
@@ -1393,5 +1452,34 @@ export const handlers = definePrivilegedHandlers(Contracts, {
       }
     }
     return { results };
+  },
+  listTrash: async () => {
+    const entries: { trashPath: string; name: string; kind: "file" | "dir"; size: number; mtimeMs: number }[] = [];
+    let stamps;
+    try {
+      stamps = await readdir(TRASH_ROOT, { withFileTypes: true });
+    } catch {
+      // Parent visible but trash dir absent = genuinely empty; parent
+      // invisible = restricted sandbox, caller must not reconcile ghosts.
+      const parentOk = await lstat(path.dirname(TRASH_ROOT)).catch(() => null);
+      return { restricted: !parentOk, entries };
+    }
+    for (const stamp of stamps) {
+      if (!stamp.isDirectory()) continue;
+      const dir = path.join(TRASH_ROOT, stamp.name);
+      for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+        const full = path.join(dir, e.name);
+        const st = await lstat(full).catch(() => null);
+        if (!st) continue;
+        entries.push({
+          trashPath: full,
+          name: e.name,
+          kind: e.isDirectory() ? "dir" : "file",
+          size: await pathSize(full).catch(() => st.size),
+          mtimeMs: st.mtimeMs,
+        });
+      }
+    }
+    return { restricted: false, entries };
   },
 });

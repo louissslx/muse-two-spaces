@@ -342,6 +342,7 @@ export const ItemRow = memo(function ItemRow({
           aria-label={`勾选 ${item.name}`}
           checked={checked}
           disabled={needsPreview}
+          title={needsPreview ? "先点右边「看一眼」预览后再勾选" : undefined}
           onChange={() => onToggleSelect(item)}
           className="h-5 w-5 accent-[var(--accent)] disabled:opacity-30"
         />
@@ -611,6 +612,7 @@ export function BigFilesSection({
                       aria-label={`勾选大文件 ${item.name}`}
                       checked={selected.has(item.id)}
                       disabled={needsPreview}
+                      title={needsPreview ? "先点右边「看一眼」预览后再勾选" : undefined}
                       onChange={() => onToggleSelect(item)}
                       className="h-5 w-5 accent-[var(--accent)] disabled:opacity-30"
                     />
@@ -1049,6 +1051,8 @@ export function TrashSection({
   onPreview,
   onSelectIds,
   onClearSelection,
+  onReconcile,
+  reconciling,
 }: {
   trash: TrashItem[];
   trashBytes: number;
@@ -1057,6 +1061,8 @@ export function TrashSection({
   onPreview: (item: TrashItem) => void;
   onSelectIds: (ids: number[]) => void;
   onClearSelection: () => void;
+  onReconcile?: () => void;
+  reconciling?: boolean;
 }) {
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<TrashSort>("time");
@@ -1086,8 +1092,14 @@ export function TrashSection({
       <p className="text-sm text-[var(--dim)]">回收站里一共占了</p>
       <p className="mt-1 font-mono text-4xl font-bold">{fmtSize(trashBytes)}</p>
       <p className="mt-1 text-sm text-[var(--dim)]">
-        放进回收站还不算省下空间；恢复会回到原来的地方，彻底删除才真省下来。
+        放进回收站还不算省下空间；恢复会回到原来的地方（原位置已有同名文件时自动恢复到 restored/，绝不覆盖），彻底删除才真省下来。
       </p>
+      {onReconcile && (
+        <button type="button" onClick={onReconcile} disabled={reconciling}
+          className="mt-2 rounded-full bg-[var(--surface)] px-3.5 py-1.5 text-sm font-medium disabled:opacity-50">
+          {reconciling ? "对账中…" : "与磁盘对账（补登/清幽灵行，不删文件）"}
+        </button>
+      )}
       {stale.length > 0 && (
         <div className="mt-3 flex flex-wrap items-center gap-2 rounded-[var(--radius)] bg-[var(--surface)] px-3.5 py-3 text-sm">
           <span className="flex-1">
@@ -1099,7 +1111,7 @@ export function TrashSection({
             className="shrink-0 rounded-full px-3.5 py-1.5 font-semibold"
             style={{ background: "var(--amber-capsule)", color: "var(--on-amber-capsule)" }}
           >
-            勾选放太久的
+            勾选全部超 30 天项（{stale.length} 项）
           </button>
         </div>
       )}

@@ -587,6 +587,10 @@ const PINNED_YOUR_FILES_RE = new RegExp(
   "i",
 );
 const SPACE_ALLOWED_UNITS = new Set(rules.spaceAllowedUnits);
+const PROTECTED_PROJECT_MD_RE = new RegExp(
+  `/workspace/(${segAlt(rules.protectedProjects)})/[^/]+\\.md$`,
+  "i",
+);
 
 function isForbiddenStoredPath(itemPath: string, name: string): boolean {
   if (!/^\/[^/]+(\/[^/]+)*\/(workspace|\.cache|\.npm|\.bun\/install\/cache)\//.test(itemPath))
@@ -603,8 +607,7 @@ function isForbiddenStoredPath(itemPath: string, name: string): boolean {
   if (/\/workspace\/ts-spaces\/kong-jian-qing-li(\/|$)/.test(itemPath))
     return true;
   if (PINNED_YOUR_FILES_RE.test(itemPath)) return true;
-  if (/\/workspace\/example-project\/[^/]+\.md$/i.test(itemPath))
-    return true;
+  if (PROTECTED_PROJECT_MD_RE.test(itemPath)) return true;
   const spaceMatch = itemPath.match(/\/workspace\/ts-spaces\/[^/]+\/(.+)$/);
   if (spaceMatch) {
     const rest = (spaceMatch[1] ?? "").split("/");
@@ -1048,7 +1051,7 @@ async function applyMoveResults(
 async function applyRestoreResults(
   ctx: Ctx,
   rows: RestoreRowPayload[],
-  results: { trashPath: string; ok: boolean; error: string | null }[],
+  results: { trashPath: string; ok: boolean; error: string | null; restoredPath?: string | null }[],
 ): Promise<OpResult> {
   const db = ctx.db<typeof schema>();
   const byTrashPath = new Map(rows.map((r) => [r.trashPath, r]));
@@ -1074,9 +1077,17 @@ async function applyRestoreResults(
         name: row.name,
         displayPath: row.displayPath,
         size: row.size,
-        detail: row.category,
+        detail: result.restoredPath && result.restoredPath !== row.originalPath
+          ? row.originalPath === row.trashPath
+            ? `原位置未知，已恢复到 ${result.restoredPath}`
+            : `原位置已有同名文件，已恢复到 ${result.restoredPath}`
+          : row.category,
         createdAt: new Date(),
       });
+      if (result.restoredPath && result.restoredPath !== row.originalPath)
+        errors.push(row.originalPath === row.trashPath
+          ? `${row.name}：原位置未知，已恢复到 ${result.restoredPath}`
+          : `${row.name}：原位置已有同名文件，已恢复到 ${result.restoredPath}`);
     } else {
       errors.push(`${row.name}：${result.error ?? "恢复失败"}`);
     }
@@ -1085,7 +1096,8 @@ async function applyRestoreResults(
     if (!seenTrashPaths.has(row.trashPath))
       errors.push(`${row.name}：后台没有返回处理结果，还在回收站里`);
   }
-  return { pending: false, opId: null, okCount, failCount: errors.length, totalBytes, errors, trashIds: [] };
+  const failCount = rows.length - okCount > 0 ? errors.filter((e) => !e.includes("已恢复到")).length : 0;
+  return { pending: false, opId: null, okCount, failCount, totalBytes, errors, trashIds: [] };
 }
 
 async function applyPurgeResults(
@@ -1768,6 +1780,61 @@ export const Actions = {
     },
   }),
 
+  reconcileTrash: defineAction({
+    description:
+      "Reconciles physical trash directory with DB rows: registers orphan files, clears ghost rows. Never deletes physical files.",
+    request: z.object({}),
+    response: z.object({
+      restricted: z.boolean(),
+      registered: z.number(),
+      ghostsCleared: z.number(),
+      physical: z.number(),
+    }),
+    privileged: [Contracts.listTrash],
+    async handler(ctx) {
+      assertOwner(ctx);
+      const { restricted, entries } = await ctx.executePrivileged(Contracts.listTrash, {});
+      if (restricted) return { restricted: true, registered: 0, ghostsCleared: 0, physical: 0 };
+      const db = ctx.db<typeof schema>();
+      const rows = await db.select().from(schema.trashItems).where(eq(schema.trashItems.status, "in_trash"));
+      const byTrashPath = new Map(rows.map((r) => [r.trashPath, r]));
+      const physicalPaths = new Set(entries.map((e) => e.trashPath));
+      let registered = 0;
+      for (const e of entries) {
+        if (byTrashPath.has(e.trashPath)) continue;
+        await db.insert(schema.trashItems).values({
+          originalPath: e.trashPath,
+          displayPath: "回收站对账补登（原位置未知，恢复时会进 restored/）",
+          trashPath: e.trashPath,
+          name: e.name,
+          kind: e.kind,
+          tier: "yellow",
+          category: "对账补登",
+          size: e.size,
+          status: "in_trash",
+          trashedAt: new Date(e.mtimeMs || Date.now()),
+        });
+        registered += 1;
+      }
+      let ghostsCleared = 0;
+      for (const row of rows) {
+        if (physicalPaths.has(row.trashPath)) continue;
+        const updated = await db.update(schema.trashItems)
+          .set({ status: "purged", resolvedAt: new Date() })
+          .where(and(eq(schema.trashItems.id, row.id), eq(schema.trashItems.status, "in_trash")))
+          .returning({ id: schema.trashItems.id });
+        if (updated.length > 0) {
+          ghostsCleared += 1;
+          await db.insert(schema.cleanupLog).values({
+            action: "purge", name: row.name, displayPath: row.displayPath, size: 0,
+            detail: "对账清幽灵行：磁盘文件已不存在，仅清理记录", createdAt: new Date(),
+          });
+        }
+      }
+      return { restricted: false, registered, ghostsCleared, physical: entries.length };
+    },
+  }),
+
   purgeTrash: defineAction({
     description:
       "Permanently deletes selected trash items, truly freeing the space. Irreversible; the UI requires a second confirmation.",
@@ -1879,6 +1946,7 @@ export const Actions = {
                 trashPath: z.string(),
                 ok: z.boolean(),
                 error: z.string().nullable(),
+                restoredPath: z.string().nullable().optional(),
               }),
             ),
           })

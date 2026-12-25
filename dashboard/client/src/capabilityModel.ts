@@ -670,18 +670,6 @@ export function findDuplicateGroups(items: CapabilityItem[]): DuplicateGroup[] {
 }
 
 
-export function isApprovedRepeatBlock(req: CapabilityUpdateRequest | null): boolean {
-  return (
-    req !== null &&
-    // 只有停下的请求才算被拦住：已拍板后实际更新完成（done）的
-    // 不能再显示「不用再点」的停下状态，要显示已更新完成。
-    (req.status === "failed" || req.status === "needs_decision") &&
-    req.decisionApprovedAt !== null &&
-    req.decisionReason !== null &&
-    req.decisionReason === req.approvedDecisionReason
-  );
-}
-
 // 待拍板说明说人话：拦了什么、旧版什么状态、点继续会做什么、
 // 风险在哪、不想更新怎么办。后台 summary 只给了笼统原因时
 // （如「触发系统执行风险检查拦截」），如实说记录里没写明具体

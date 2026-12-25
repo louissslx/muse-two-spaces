@@ -34,6 +34,7 @@ Commands:
   purge   --request REQ.json --out FILE   (REQ: {"items":[{"trashPath"}]})
 """
 import argparse
+from datetime import datetime
 import concurrent.futures
 import hashlib
 import json
@@ -94,6 +95,8 @@ PROTECTED_SEGMENTS = set(RULES["protectedSegments"])
 SPACE_BUILD_SEG = re.compile(RULES["spaceBuildSegPattern"], re.IGNORECASE)
 # Inside ts-spaces/<slug>/ only these subdirectories may ever be listed.
 SPACE_ALLOWED_UNITS = set(RULES["spaceAllowedUnits"])
+PROTECTED_PROJECTS = set(RULES["protectedProjects"])
+CAUTION_TOOL_DIRS = RULES["cautionToolDirs"]
 CREDENTIAL_NAME = re.compile(RULES["credentialNamePattern"], re.IGNORECASE)
 # Deep-check set for aggregate directories: files that plausibly hold real
 # secrets. Docs/examples inside packages must not block a whole
@@ -195,13 +198,13 @@ def collect_referenced():
                         docs.append(read_text_safe(os.path.join(e.path, doc_name)))
         except OSError:
             pass
-    star_dir = os.path.join(WS, "example-project")
-    try:
-        for e in os.scandir(star_dir):
-            if e.is_file(follow_symlinks=False) and e.name.endswith(".md"):
-                docs.append(read_text_safe(e.path))
-    except OSError:
-        pass
+    for project in RULES["protectedProjects"]:
+        try:
+            for e in os.scandir(os.path.join(WS, project)):
+                if e.is_file(follow_symlinks=False) and e.name.endswith(".md"):
+                    docs.append(read_text_safe(e.path))
+        except OSError:
+            pass
     all_text = "\n".join(docs)
     for m in re.finditer(r"(?:~/|/home/[^/\s\"'`]+/)?(workspace/[^\s\"'`，。、；：（()）】」<>]+)", all_text):
         raw = re.sub(r"[.,;:]+$", "", m.group(1))
@@ -219,12 +222,13 @@ def collect_referenced():
         raw = re.sub(r"[.,;:]+$", "", m.group(1))
         if raw and os.path.splitext(raw)[1]:
             files.add(os.path.join(HOME, raw))
-    try:
-        for e in os.scandir(os.path.join(star_dir, "assets")):
-            if e.is_file(follow_symlinks=False) and e.name in all_text:
-                asset_names.add(e.name)
-    except OSError:
-        pass
+    for project in RULES["protectedProjects"]:
+        try:
+            for e in os.scandir(os.path.join(WS, project, "assets")):
+                if e.is_file(follow_symlinks=False) and e.name in all_text:
+                    asset_names.add(e.name)
+        except OSError:
+            pass
     return files, dirs, asset_names
 
 
@@ -263,11 +267,11 @@ def make_is_protected(ref):
                 return True
             if rel_segs[2] in ("files", "hidden_files", "GOAL.md", "references", "briefs", "crons"):
                 return True
-        if rel_segs and rel_segs[0] == "example-project" and len(rel_segs) == 2 and abs_path.endswith(".md"):
+        if rel_segs and rel_segs[0] in PROTECTED_PROJECTS and len(rel_segs) == 2 and abs_path.endswith(".md"):
             return True
         if (
             len(rel_segs) == 3
-            and rel_segs[0] == "example-project"
+            and rel_segs[0] in PROTECTED_PROJECTS
             and rel_segs[1] == "assets"
             and os.path.basename(abs_path) in asset_names
         ):
@@ -503,12 +507,12 @@ def file_rule(abs_path, name, size):
     ):
         if is_media:
             return ("yellow", "媒体库素材", "媒体库里的素材，先预览确认还要不要")
-    if top == "example-project" and len(rel_segs) > 1 and rel_segs[1] == "assets" and is_media:
+    if top in PROTECTED_PROJECTS and len(rel_segs) > 1 and rel_segs[1] == "assets" and is_media:
         return ("yellow", "项目素材（未被引用）",
                 "项目素材，未被记忆或项目档案引用；被引用的已自动保护")
     if top == "your_files" and is_media:
         return ("yellow", "你的文件", "你文件区里的媒体，先预览确认")
-    if top == "example-tool" and len(rel_segs) > 1 and rel_segs[1] == "test-output":
+    if len(rel_segs) > 1 and any(top == t["dir"] and rel_segs[1] == t["subdir"] for t in CAUTION_TOOL_DIRS):
         return ("yellow", "测试输出", "工具测试时产生的输出文件")
     if top in ("voice", "voices") and is_media:
         return ("yellow", "语音素材", "语音素材，先预览确认")
@@ -1128,22 +1132,39 @@ def op_restore(items):
             dest = normalize(op)
             if dest != op.rstrip(os.sep):
                 raise ValueError("原位置路径不规范，已拒绝恢复")
-            if dest in BLOCKED_ROOTS or not any(
-                is_strictly_under(dest, r) for r in SCAN_ROOTS
-            ):
-                raise ValueError("原位置不在可恢复范围内，已拒绝")
-            if make_is_protected(ref)(dest):
-                raise ValueError("原位置现在是受保护位置，已拒绝恢复")
+            is_orphan = dest == normalized_trash
+            if not is_orphan:
+                if dest in BLOCKED_ROOTS or not any(
+                    is_strictly_under(dest, r) for r in SCAN_ROOTS
+                ):
+                    raise ValueError("原位置不在可恢复范围内，已拒绝")
+                if make_is_protected(ref)(dest):
+                    raise ValueError("原位置现在是受保护位置，已拒绝恢复")
             if CREDENTIAL_NAME.search(os.path.basename(dest)):
                 raise ValueError("原位置是凭证类文件名，已拒绝恢复")
-            move_path_exclusive(normalized_trash, dest)
+            final_dest = dest
+            if is_orphan:
+                final_dest = os.path.join(WS, "restored", os.path.basename(dest))
+                if os.path.lexists(final_dest):
+                    stamp = datetime.now().strftime("%Y%m%d%H%M%S")
+                    root, ext = os.path.splitext(final_dest)
+                    final_dest = f"{root}-{stamp}{ext}"
+            elif os.path.lexists(dest):
+                rel = os.path.relpath(dest, WS) if is_under(dest, WS) else os.path.relpath(dest, HOME)
+                rel = rel[3:] if rel.startswith(".." + os.sep) else rel
+                final_dest = os.path.join(WS, "restored", rel)
+                if os.path.lexists(final_dest):
+                    stamp = datetime.now().strftime("%Y%m%d%H%M%S")
+                    root, ext = os.path.splitext(final_dest)
+                    final_dest = f"{root}-{stamp}{ext}"
+            move_path_exclusive(normalized_trash, final_dest)
             try:
                 os.rmdir(os.path.dirname(normalized_trash))
             except OSError:
                 pass
-            results.append({"trashPath": tp, "ok": True, "error": None})
+            results.append({"trashPath": tp, "ok": True, "error": None, "restoredPath": final_dest})
         except Exception as err:  # noqa: BLE001
-            results.append({"trashPath": tp, "ok": False, "error": str(err)})
+            results.append({"trashPath": tp, "ok": False, "error": str(err), "restoredPath": None})
     return {"results": results}
 
 
@@ -1170,9 +1191,37 @@ def op_purge(items):
     return {"results": results}
 
 
+def op_list_trash():
+    entries = []
+    try:
+        stamps = list(os.scandir(TRASH_ROOT))
+    except OSError:
+        return {"restricted": not os.path.isdir(os.path.dirname(TRASH_ROOT)), "entries": entries}
+    for stamp in stamps:
+        if not stamp.is_dir(follow_symlinks=False):
+            continue
+        try:
+            children = list(os.scandir(stamp.path))
+        except OSError:
+            continue
+        for e in children:
+            try:
+                st = e.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            entries.append({
+                "trashPath": e.path,
+                "name": e.name,
+                "kind": "dir" if e.is_dir(follow_symlinks=False) else "file",
+                "size": path_size(e.path),
+                "mtimeMs": int(st.st_mtime * 1000),
+            })
+    return {"restricted": False, "entries": entries}
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["scan", "preview", "move", "restore", "purge"])
+    parser.add_argument("command", choices=["scan", "preview", "move", "restore", "purge", "list-trash"])
     parser.add_argument("--out", required=True)
     parser.add_argument("--path")
     parser.add_argument("--from-trash", type=int, default=0)
@@ -1189,6 +1238,8 @@ def main():
             result = preview(request["path"], bool(request.get("fromTrash")), args.media_out)
         else:
             result = preview(args.path, bool(args.from_trash), args.media_out)
+    elif args.command == "list-trash":
+        result = op_list_trash()
     else:
         with open(args.request, encoding="utf-8") as f:
             request = json.load(f)

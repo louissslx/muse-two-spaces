@@ -18,6 +18,12 @@ Two TypeScript spaces (web artifacts) for [Muse](https://muse.ai), built for dai
 
 Install either one alone; they do not depend on each other. Send the directory link to your Muse and say "install this space following its README".
 
+## 30-second install (copy this to your Muse)
+
+> Following this repo's README, install both spaces (Space Cleanup and Muse Dashboard): create TypeScript spaces, drop in the source by directory, replace example names with mine, install dependencies and build, then verify the 3 checks below and report back.
+
+**Verify 3 things after install**: ① Space Cleanup opens with an automatic read-only scan, three-tier list renders, trash starts empty; ② Dashboard "Refresh all" collects your current state and honestly marks anything it cannot fetch; ③ Both spaces refresh without flicker and every button gives feedback.
+
 ## Why these two
 
 Using Muse for a while brings two annoyances: the workspace keeps growing and you cannot tell what is safe to delete, and your installed skills, connected services and project states are scattered everywhere. These spaces fix exactly that, with the same principles:

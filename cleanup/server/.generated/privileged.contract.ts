@@ -88,7 +88,12 @@ export const Contracts = definePrivilegedContracts({
     }),
     response: z.object({
       results: z.array(
-        z.object({ trashPath: z.string(), ok: z.boolean(), error: z.string().nullable() }),
+        z.object({
+          trashPath: z.string(),
+          ok: z.boolean(),
+          error: z.string().nullable(),
+          restoredPath: z.string().nullable().default(null),
+        }),
       ),
     }),
     timeoutMs: 180000,
@@ -106,5 +111,21 @@ export const Contracts = definePrivilegedContracts({
       ),
     }),
     timeoutMs: 180000,
+  },
+  listTrash: {
+    request: z.object({}),
+    response: z.object({
+      restricted: z.boolean(),
+      entries: z.array(
+        z.object({
+          trashPath: z.string(),
+          name: z.string(),
+          kind: z.enum(["file", "dir"]),
+          size: z.number(),
+          mtimeMs: z.number(),
+        }),
+      ),
+    }),
+    timeoutMs: 60000,
   },
 });

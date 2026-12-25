@@ -42,6 +42,8 @@ server/
     schema.ts               Drizzle 表结构（见下）
     actions.ts              全部 server actions（见下）
     privileged.ts           宿主能力：扫描/预览/移动/恢复/彻底删除（文件系统直连）
+    rules.json              保护/分类规则单一真相源（privileged.ts、actions.ts 守卫、tools/cleanup_tool.py 三端共读）
+    shared.ts               keeperScore 等共享纯函数
 drizzle/
   0001_initial.sql          脚手架初始表（entries，随后被 0002 删除）
   0002_cleanup_tables.sql   扫描/回收站/清理日志表
@@ -52,8 +54,10 @@ drizzle/
                             重复检测截断标记、在用占用列
   meta/_journal.json        迁移日志
 tools/
-  cleanup_tool.py           确定性文件工具（Python 3，无第三方依赖）：与 privileged.ts
-                            同一套分类/保护规则，供后台 agent 路径调用
+  cleanup_tool.py           确定性文件工具（Python 3，无第三方依赖）：读 server/src/rules.json，
+                            与 privileged.ts 同一套分类/保护规则，供后台 agent 路径调用
+tests/
+  test_safety.py            安全回归测试（规则三端一致、硬保护、凭证拦截、移动/恢复/彻底删除）
 DATA-PLAN.md                数据来源与规则说明（通用版）
 ```
 
@@ -67,15 +71,10 @@ DATA-PLAN.md                数据来源与规则说明（通用版）
    slug 建议沿用 `kong-jian-qing-li`（改名见下）。
 2. 把本包文件按目录结构原样放入空间目录，覆盖脚手架同名文件；
    `space.json` 保留平台字段，只改 `name`/`description`/`slug` 如需。
-3. **个性化保护名单（重要）**：源码里有两处占位目录名，来自原作者的个人项目，
-   导出时已脱敏，装到新机器上必须按使用者的实际目录改：
-   - `example-project`（`server/src/privileged.ts`、`server/src/actions.ts` 与 `tools/cleanup_tool.py`）：
-     代表「使用者的重点项目目录」——其根目录下的 `.md` 项目档案受硬保护，
-     `assets/` 里被记忆/档案引用的素材受保护，未被引用的素材进 🟡 谨慎档。
-     改成使用者自己的项目目录名；没有这类项目就保留占位名（目录不存在时规则自动失效，无副作用）。
-   - `example-tool`（`server/src/privileged.ts` 与 `tools/cleanup_tool.py` 各一处）：代表「某工具目录」，其 `test-output/` 进 🟡 谨慎档。
-     同理改名或保留占位。
-   两份实现（TS 与 Python）必须同步改，保持规则一致。
+3. **个性化保护名单（重要）**：只改一处——`server/src/rules.json`：
+   - `protectedProjects`（示例 `example-project`）：你的重点项目目录名列表。其根目录 `.md` 项目档案受硬保护，`assets/` 被引用素材受保护、未引用素材进 🟡 谨慎档。没有这类项目就保留示例名（目录不存在时规则自动失效）。
+   - `cautionToolDirs`（示例 `example-tool`/`test-output`）：工具测试输出目录，进 🟡 谨慎档。同理改名或保留。
+   三端（privileged.ts、actions.ts 守卫、cleanup_tool.py）共读这份 rules.json，改完跑验收测试确认一致。
 4. 通过平台的依赖安装流程装 `package.json` 里的依赖（不要手动改版本号）。
 5. 构建并打开空间：首次打开无扫描快照时自动跑一次只读扫描；
    扫描结果、回收站、日志都从空开始，没有种子数据要导入。
@@ -85,7 +84,8 @@ DATA-PLAN.md                数据来源与规则说明（通用版）
    **绝不自动删除**。若返回 `pending: true`，说明扫描转入后台 agent 路径，
    稍后用 `getState` 看最终数字再判断是否提醒。
    三条提醒线默认：能清的 500MB、暴涨 +100MB、单文件夹 1GB，使用者可在界面「提醒线」区修改（`setThreshold`）。
-7. 按文末「验收清单」逐项自测后再交付。
+7. 验收：仓库根目录跑 `python3 -m unittest -v cleanup/tests/test_safety.py`（7 项全绿），
+   再按文末「验收清单」逐项自测后再交付。
 
 ### 改名注意
 

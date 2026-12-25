@@ -60,6 +60,8 @@ class TestRulesParity(unittest.TestCase):
             "projectMarkers",
             "contentTypes",
             "textExt",
+            "protectedProjects",
+            "cautionToolDirs",
         ]
         for k in required_keys:
             self.assertIn(k, rules, f"Missing key in rules.json: {k}")
@@ -93,6 +95,17 @@ class TestRulesParity(unittest.TestCase):
         self.assertIn("rules.protectedWsDirs", actions_src)
         self.assertIn("rules.pinnedYourFilesSubs", actions_src)
         self.assertIn("rules.spaceAllowedUnits", actions_src)
+        self.assertIn("rules.protectedProjects", actions_src)
+
+        # Protected project / caution tool names live only in rules.json:
+        # no engine may hard-code them again.
+        for src, label in ((priv_src, "privileged.ts"), (py_src, "cleanup_tool.py"), (actions_src, "actions.ts")):
+            for name in rules["protectedProjects"] + [t["dir"] for t in rules["cautionToolDirs"]]:
+                self.assertNotIn(name, src, f"{label} hard-codes {name}")
+        self.assertIn("rules.protectedProjects", priv_src)
+        self.assertIn("rules.cautionToolDirs", priv_src)
+        self.assertIn('RULES["protectedProjects"]', py_src)
+        self.assertIn('RULES["cautionToolDirs"]', py_src)
 
     def test_keeper_score_matches_shared_ts(self):
         tool = load_cleanup_tool()
@@ -234,21 +247,47 @@ class TestSafetyBoundaries(unittest.TestCase):
         self.assertTrue(os.path.exists(trash_path))
         self.assertFalse(os.path.exists(target))
 
-        # Restore refuses to overwrite an existing file at originalPath
+        # Restore never overwrites: conflict goes to workspace/restored/
         with open(target, "w", encoding="utf-8") as f:
             f.write("new file occupying path")
-        rs_blocked = self.tool.op_restore([{"trashPath": trash_path, "originalPath": target}])["results"]
-        self.assertFalse(rs_blocked[0]["ok"])
-        self.assertTrue(os.path.exists(trash_path))
-
-        # Remove blocker, restore succeeds
-        os.remove(target)
-        rs = self.tool.op_restore([{"trashPath": trash_path, "originalPath": target}])["results"]
-        self.assertTrue(rs[0]["ok"], rs[0]["error"])
-        self.assertTrue(os.path.exists(target))
+        rs_conflict = self.tool.op_restore([{"trashPath": trash_path, "originalPath": target}])["results"]
+        self.assertTrue(rs_conflict[0]["ok"], rs_conflict[0]["error"])
+        restored_path = rs_conflict[0]["restoredPath"]
+        self.assertIn(os.path.join("workspace", "restored"), restored_path)
+        with open(target, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "new file occupying path")
+        with open(restored_path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "hello world")
         self.assertFalse(os.path.exists(trash_path))
 
-        # Purge a file already gone from trash reports 文件已不存在
+        # Reconcile listing sees physical trash entries
+        mv2 = self.tool.op_move([{"path": restored_path}])["results"]
+        self.assertTrue(mv2[0]["ok"], mv2[0]["error"])
+        listing = self.tool.op_list_trash()
+        self.assertFalse(listing["restricted"])
+        self.assertIn(mv2[0]["trashPath"], [e["trashPath"] for e in listing["entries"]])
+        trash_path = mv2[0]["trashPath"]
+
+        # Orphan reconcile row (originalPath == trashPath) restores to restored/
+        orphan_src = os.path.join(self.ws, "orphan-note.txt")
+        with open(orphan_src, "w", encoding="utf-8") as f:
+            f.write("orphan")
+        mv3 = self.tool.op_move([{"path": orphan_src}])["results"]
+        self.assertTrue(mv3[0]["ok"], mv3[0]["error"])
+        orphan_trash = mv3[0]["trashPath"]
+        rs_orphan = self.tool.op_restore(
+            [{"trashPath": orphan_trash, "originalPath": orphan_trash}]
+        )["results"]
+        self.assertTrue(rs_orphan[0]["ok"], rs_orphan[0]["error"])
+        self.assertEqual(
+            rs_orphan[0]["restoredPath"],
+            os.path.join(self.ws, "restored", "orphan-note.txt"),
+        )
+        self.assertTrue(os.path.exists(rs_orphan[0]["restoredPath"]))
+
+        # Purge works, then purging again reports 文件已不存在
+        pg_ok = self.tool.op_purge([{"trashPath": trash_path}])["results"]
+        self.assertTrue(pg_ok[0]["ok"], pg_ok[0]["error"])
         pg = self.tool.op_purge([{"trashPath": trash_path}])["results"]
         self.assertFalse(pg[0]["ok"])
         self.assertIn("文件已不存在", pg[0]["error"])
