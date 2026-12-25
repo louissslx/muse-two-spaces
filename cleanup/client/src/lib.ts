@@ -1,5 +1,6 @@
 import type { ApiResponse } from "./api";
 import type { api } from "./api";
+import { keeperScore as keeperScorePath } from "../../server/src/shared";
 
 export type State = ApiResponse<typeof api, "getState">;
 export type Item = NonNullable<State["scan"]>["items"][number];
@@ -72,12 +73,7 @@ export function parentDir(displayPath: string): string {
 // and machine-generated names break ties. Mirrored server-side in
 // privileged.ts / actions.ts / cleanup_tool.py — keep all four identical.
 export function keeperScore(item: Item): number {
-  let score = item.displayPath.split("/").length;
-  if (/\/workspace\/your_files\//.test(item.displayPath)) score -= 100;
-  else if (/\/workspace\/feed\//.test(item.displayPath)) score += 100;
-  if (/^\d{6,}_[0-9a-f]+\./i.test(item.name)) score += 10;
-  if (/data\/media\//.test(item.displayPath)) score += 5;
-  return score;
+  return keeperScorePath(item.displayPath, item.name);
 }
 
 // API calls get a client-side timeout so a stuck request surfaces as a

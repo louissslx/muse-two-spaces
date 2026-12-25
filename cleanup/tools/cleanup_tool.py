@@ -53,97 +53,53 @@ CACHE_ROOT = os.path.join(HOME, ".cache")
 BUN_CACHE = os.path.join(HOME, ".bun", "install", "cache")
 NPM_ROOT = os.path.join(HOME, ".npm")
 SCAN_ROOTS = [WS, CACHE_ROOT, BUN_CACHE, NPM_ROOT]
-MAX_DEPTH = 28
+_RULES_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "server",
+    "src",
+    "rules.json",
+)
+with open(_RULES_PATH, "r", encoding="utf-8") as _rf:
+    RULES = json.load(_rf)
+
+MAX_DEPTH = RULES["maxDepth"]
 
 PROTECTED_DIRS = [
-    os.path.join(HOME, "memory"),
-    os.path.join(HOME, ".ssh"),
-    os.path.join(HOME, ".gnupg"),
-    os.path.join(HOME, ".aws"),
-    os.path.join(HOME, "config"),
-    os.path.join(HOME, ".config"),
-    os.path.join(WS, "memory"),
-    os.path.join(WS, "profile-images"),
-    os.path.join(WS, ".hatch-browser"),
-    os.path.join(WS, ".content-migrations"),
-    os.path.join(WS, "agents"),
-    os.path.join(WS, "system"),
-    os.path.join(WS, "cron.d"),
-    os.path.join(WS, "scheduler"),
-    os.path.join(WS, "proactivity"),
-    os.path.join(WS, "custom-skills"),
-    os.path.join(WS, "custom-connectors"),
-    os.path.join(WS, "onboarding_tour"),
-    # User archive + system-managed data (space app data/previews, device
-    # screen snaps, cron definitions, self-improvement state): never
-    # listed, never movable, restore into them refused.
-    os.path.join(WS, "archive"),
-    os.path.join(WS, "space_data"),
-    os.path.join(WS, "spaces"),
-    os.path.join(WS, "system-cron.d"),
-    os.path.join(WS, "self_improvement"),
-    os.path.join(WS, "nodes"),
-    os.path.join(WS, "side-chats"),
-    os.path.join(WS, "peer-connections"),
-    os.path.join(WS, ".cleanup-trash"),
+    *(os.path.join(HOME, d) for d in RULES["protectedHomeDirs"]),
+    *(os.path.join(WS, d) for d in RULES["protectedWsDirs"]),
     OWN_SPACE,
     TRASH_ROOT,
 ]
 # Pinned deliverables: anything under your_files/keep/ or
 # your_files/archive/ (subdirectory name matched case-insensitively) is
 # hard-protected. The user unpins by moving the file out themselves.
-PINNED_ROOTS = [
-    os.path.join(WS, "your_files", "keep"),
-    os.path.join(WS, "your_files", "archive"),
-]
+PINNED_SUBS = set(RULES["pinnedYourFilesSubs"])
+PINNED_ROOTS = [os.path.join(WS, "your_files", d) for d in RULES["pinnedYourFilesSubs"]]
 
 
 def is_pinned(abs_path):
     rel_segs = os.path.relpath(abs_path, WS).split(os.sep)
     if len(rel_segs) < 2 or rel_segs[0] != "your_files":
         return False
-    return rel_segs[1].lower() in ("keep", "archive")
+    return rel_segs[1].lower() in PINNED_SUBS
+
+
 # Roots that must never be moved/previewed as a unit themselves.
 BLOCKED_ROOTS = {
     HOME, WS, CACHE_ROOT, BUN_CACHE, NPM_ROOT, TRASH_ROOT, OWN_SPACE,
-    os.path.join(WS, "ts-spaces"),
-    os.path.join(WS, "space-versions"),
-    os.path.join(HOME, ".bun"),
-    os.path.join(HOME, ".bun", "install"),
-    os.path.join(HOME, ".local"),
-    os.path.join(HOME, ".local", "share"),
-    os.path.join(HOME, ".local", "share", "kong-jian-qing-li"),
+    *(os.path.join(WS, *segs) for segs in RULES["blockedWsPaths"]),
+    *(os.path.join(HOME, *segs) for segs in RULES["blockedHomePaths"]),
 }
-PROTECTED_SEGMENTS = {".git", ".ssh", ".config", ".gnupg", ".aws", ".docker", "dist-cvm"}
-SPACE_BUILD_SEG = re.compile(r"^\.space-build($|-)", re.IGNORECASE)
+PROTECTED_SEGMENTS = set(RULES["protectedSegments"])
+SPACE_BUILD_SEG = re.compile(RULES["spaceBuildSegPattern"], re.IGNORECASE)
 # Inside ts-spaces/<slug>/ only these subdirectories may ever be listed.
-SPACE_ALLOWED_UNITS = {
-    "node_modules", "audits", "__pycache__", ".pytest_cache", ".mypy_cache",
-    ".ruff_cache", ".turbo", ".parcel-cache", "coverage",
-}
-CREDENTIAL_NAME = re.compile(
-    r"^(session|owner|auth|credentials?|secrets?|tokens?)\.json$|^\.env(\..*)?$"
-    r"|^\.npmrc$|^\.netrc$|^\.git-credentials$|\.(pem|key|p12|pfx|keystore|kdbx|keytab)$"
-    r"|^id_(rsa|ed25519|ecdsa|dsa)(\.pub)?$|secret|credential|passwd|password"
-    r"|api[-_]?key|apikey|access[-_]?token|auth[-_]?token|client[-_]?secret"
-    r"|private[-_]?key|^cookies(\.(txt|json|sqlite))?$|^Cookies$|wallet|mnemonic"
-    r"|\.(db|sqlite|sqlite3)(-wal|-shm)?$|^(memory|user|identity|soul|agents|goal)\.md$|^space\.json$",
-    re.IGNORECASE,
-)
+SPACE_ALLOWED_UNITS = set(RULES["spaceAllowedUnits"])
+CREDENTIAL_NAME = re.compile(RULES["credentialNamePattern"], re.IGNORECASE)
 # Deep-check set for aggregate directories: files that plausibly hold real
 # secrets. Docs/examples inside packages must not block a whole
 # node_modules, so .md/.example/.sample/.template are exempt here.
-DEEP_EXEMPT = re.compile(r"\.(md|example|sample|template|d\.ts|map)$", re.IGNORECASE)
-DEEP_CREDENTIAL = re.compile(
-    r"^\.env(\.(?!example|sample|template).*)?$"
-    r"|^(session|owner|auth|credentials?|secrets?|tokens?)\.json$"
-    r"|\.(pem|key|p12|pfx|keystore|kdbx)$"
-    r"|^id_(rsa|ed25519|ecdsa|dsa)$|^\.netrc$|^\.git-credentials$"
-    r"|api[-_]?key|apikey|access[-_]?token|client[-_]?secret|private[-_]?key"
-    r"|^cookies(\.(txt|json|sqlite))?$|^Cookies$|wallet.*\.(json|dat|txt)$"
-    r"|mnemonic.*\.(txt|json)$",
-    re.IGNORECASE,
-)
+DEEP_EXEMPT = re.compile(RULES["deepExemptPattern"], re.IGNORECASE)
+DEEP_CREDENTIAL = re.compile(RULES["deepCredentialPattern"], re.IGNORECASE)
 
 
 def display_path(abs_path):
@@ -440,32 +396,18 @@ def deep_check(directory, strict_config):
     return size, count, protected_reason, truncated
 
 
-GREEN_CACHE_DIRS = {
-    "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
-    ".turbo", ".parcel-cache", ".eslintcache", "coverage",
-}
-IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif", ".heic", ".svg"}
-VIDEO_EXT = {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v"}
-AUDIO_EXT = {".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac"}
-INSTALLER_EXT = {".appimage", ".apk", ".ipa", ".exe", ".dmg", ".msi", ".deb", ".rpm"}
-ARCHIVE_EXT = {".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".xz", ".bz2"}
-TEMP_EXT = {".tmp", ".temp", ".pyc", ".pyo", ".swp", ".part", ".crdownload"}
+GREEN_CACHE_DIRS = set(RULES["greenCacheDirs"])
+IMAGE_EXT = set(RULES["imageExt"])
+VIDEO_EXT = set(RULES["videoExt"])
+AUDIO_EXT = set(RULES["audioExt"])
+INSTALLER_EXT = set(RULES["installerExt"])
+ARCHIVE_EXT = set(RULES["archiveExt"])
+TEMP_EXT = set(RULES["tempExt"])
 # ~/.cache direct children: only known rebuildable caches are green;
 # session/cookie/settings-like or unknown ones need a look first.
-SAFE_CACHE_CHILDREN = {
-    "pip", "uv", "yarn", "pnpm", "hatch-thumbnails", "matplotlib",
-    "fontconfig", "mesa_shader_cache", "thumbnails", "node-gyp",
-    "typescript", "babel", "eslint", "prettier", "swc", "turbo",
-    "parcel", "webpack", "vite", "deno", "go-build", "cargo",
-    "gstreamer-1.0", "imsettings", "ibus", "tracker3",
-}
-SENSITIVE_CACHE_CHILD = re.compile(
-    r"cookie|session|auth|keyring|gnupg|credential|token|dconf|urlcache|"
-    r"webkit|mozilla|chromium|chrome|share-snapshots|keychain",
-    re.IGNORECASE,
-)
-PROJECT_MARKERS = ("package.json", "pyproject.toml", "Cargo.toml", "go.mod",
-                   "pom.xml", "build.gradle", "setup.py", "composer.json")
+SAFE_CACHE_CHILDREN = set(RULES["safeCacheChildren"])
+SENSITIVE_CACHE_CHILD = re.compile(RULES["sensitiveCacheChildPattern"], re.IGNORECASE)
+PROJECT_MARKERS = tuple(RULES["projectMarkers"])
 
 
 def ext_of(name):
@@ -575,8 +517,8 @@ def file_rule(abs_path, name, size):
     return None
 
 
-MAX_ITEMS_PER_TIER = 800
-INUSE_CATEGORY = "依赖包（在用）"
+MAX_ITEMS_PER_TIER = RULES["maxItemsPerTier"]
+INUSE_CATEGORY = RULES["inuseCategory"]
 
 
 def keeper_score(display, name):
@@ -858,18 +800,8 @@ def scan_all():
     }
 
 
-CONTENT_TYPES = {
-    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
-    ".webp": "image/webp", ".gif": "image/gif", ".bmp": "image/bmp",
-    ".avif": "image/avif", ".svg": "image/svg+xml", ".mp4": "video/mp4",
-    ".mov": "video/quicktime", ".webm": "video/webm", ".m4v": "video/x-m4v",
-    ".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4",
-    ".ogg": "audio/ogg", ".flac": "audio/flac",
-}
-TEXT_EXT = {
-    ".txt", ".md", ".json", ".log", ".csv", ".ts", ".tsx", ".js", ".py",
-    ".sh", ".yml", ".yaml", ".toml", ".ini", ".html", ".css", ".xml", ".svg",
-}
+CONTENT_TYPES = dict(RULES["contentTypes"])
+TEXT_EXT = set(RULES["textExt"])
 
 
 def validate_operable(abs_path, from_trash=False, ref=None):
@@ -1012,13 +944,37 @@ def _rand_suffix():
     return "".join(random.choices(string.ascii_lowercase + string.digits, k=8))
 
 
+def _logical_tree_stats(root):
+    """Directory count, non-directory count and logical st_size bytes.
+
+    Used for EXDEV copy verification, where physical block counts differ
+    across filesystems. Errors propagate: a tree that cannot be fully
+    inspected must fail verification and roll back, never pass by omission.
+    Symlinks count by their own lstat size and are never followed.
+    """
+    dirs = 0
+    count = 0
+    total = 0
+    stack = [root]
+    while stack:
+        cur = stack.pop()
+        with os.scandir(cur) as it:
+            for entry in it:
+                st = entry.stat(follow_symlinks=False)
+                if stat_mod.S_ISDIR(st.st_mode):
+                    dirs += 1
+                    stack.append(entry.path)
+                else:
+                    count += 1
+                    total += st.st_size
+    return dirs, count, total
+
+
 def _verify_copy(src, dest):
-    """Size/count check after a cross-device copy."""
+    """Logical size/count check after a cross-device copy."""
     src_st, dest_st = os.lstat(src), os.lstat(dest)
     if stat_mod.S_ISDIR(src_st.st_mode):
-        s_size, s_count, _, _ = deep_check(src, False)
-        d_size, d_count, _, _ = deep_check(dest, False)
-        if s_count != d_count or s_size != d_size:
+        if _logical_tree_stats(src) != _logical_tree_stats(dest):
             raise ValueError("复制校验不一致，已回滚")
     elif src_st.st_size != dest_st.st_size:
         raise ValueError("复制校验不一致，已回滚")

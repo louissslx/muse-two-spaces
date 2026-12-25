@@ -1074,11 +1074,11 @@ export function TrashSection({
       sort === "size"
         ? b.size - a.size
         : sort === "name"
-          ? a.name.localeCompare(b.name)
+          ? a.name.localeCompare(b.name, "zh-CN")
           : b.trashedAtMs - a.trashedAtMs,
     );
   }, [trash, search, sort]);
-  const stale = trash.filter(
+  const stale = visible.filter(
     (t) => Date.now() - t.trashedAtMs > 30 * 24 * 60 * 60 * 1000,
   );
   return (
@@ -1091,7 +1091,7 @@ export function TrashSection({
       {stale.length > 0 && (
         <div className="mt-3 flex flex-wrap items-center gap-2 rounded-[var(--radius)] bg-[var(--surface)] px-3.5 py-3 text-sm">
           <span className="flex-1">
-            有 {stale.length} 项放超过 30 天了。确定不要，可以彻底删除把空间省下来（还是要你点头确认）。
+            {search.trim() ? "当前搜索结果里有" : "有"} {stale.length} 项放超过 30 天了。确定不要，可以彻底删除把空间省下来（还是要你点头确认）。
           </span>
           <button
             type="button"

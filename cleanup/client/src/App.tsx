@@ -619,6 +619,23 @@ export function App() {
     () => selectedItems.reduce((s, i) => s + i.size, 0),
     [selectedItems],
   );
+  // What the one-click green entry can actually select right now: listed
+  // green rows only (a truncated scan may have more unlisted), deduped by
+  // path and with rows nested inside a green directory folded into it, so
+  // the shortcut label matches the confirmation dialog exactly.
+  const greenSelectable = useMemo(() => {
+    const byPath = new Map<string, Item>();
+    for (const item of items) {
+      if (item.tier === "green" && !byPath.has(item.path)) byPath.set(item.path, item);
+    }
+    return [...byPath.values()].filter(
+      (item) =>
+        ![...byPath.values()].some(
+          (other) => other.path !== item.path && item.path.startsWith(other.path + "/"),
+        ),
+    );
+  }, [items]);
+  const greenSelectableBytes = greenSelectable.reduce((s, i) => s + i.size, 0);
   const trashSelectedItems = useMemo(
     () => (data?.trash ?? []).filter((t) => trashSelected.has(t.id)),
     [data, trashSelected],
@@ -1037,6 +1054,42 @@ export function App() {
                     上面的总数只算一次，不会重复。清理都是先移进回收站，
                     能反悔；去回收站彻底删除，空间才真省下来。
                   </p>
+                  {greenSelectable.length > 0 && (
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--surface-alt)] px-3 py-2.5 text-sm">
+                      <span className="text-xs text-[var(--dim)]">
+                        只想快速清一轮？当前列出的 🟢 放心清共 {greenSelectable.length} 项（
+                        <span className="font-mono font-medium text-[var(--text)]">
+                          {fmtSize(greenSelectableBytes)}
+                        </span>
+                        ），点完先看确认清单，移入回收站后还能恢复。
+                      </span>
+                      <button
+                        type="button"
+                        disabled={
+                          busy ||
+                          scanPending ||
+                          data.ops.some(
+                            (op) =>
+                              op.status === "pending" &&
+                              (op.kind === "trash" ||
+                                op.kind === "restore" ||
+                                op.kind === "purge"),
+                          )
+                        }
+                        onClick={() => {
+                          setSelected(new Set(greenSelectable.map((i) => i.id)));
+                          setConfirm("trash");
+                        }}
+                        className="shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold disabled:opacity-40"
+                        style={{
+                          background: "var(--green-capsule)",
+                          color: "var(--on-green-capsule)",
+                        }}
+                      >
+                        一键清无风险缓存
+                      </button>
+                    </div>
+                  )}
                 </section>
 
                 <section aria-label="占用提醒" className="mt-3 min-h-[64px]">

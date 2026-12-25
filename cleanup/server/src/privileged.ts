@@ -19,6 +19,8 @@ import {
 } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import rules from "./rules.json";
+import { keeperScore } from "./shared";
 
 export const Contracts = definePrivilegedContracts({
   scan: {
@@ -136,7 +138,7 @@ const CACHE_ROOT = path.join(HOME, ".cache");
 const BUN_CACHE = path.join(HOME, ".bun", "install", "cache");
 const NPM_ROOT = path.join(HOME, ".npm");
 const SCAN_ROOTS = [WS, CACHE_ROOT, BUN_CACHE, NPM_ROOT];
-const MAX_DEPTH = 28;
+const MAX_DEPTH = rules.maxDepth;
 
 function displayPath(abs: string): string {
   if (abs === HOME) return "~";
@@ -198,73 +200,33 @@ async function mapLimit<T, R>(
 
 // ---------- hard protection ----------
 const PROTECTED_DIRS = [
-  path.join(HOME, "memory"),
-  path.join(HOME, ".ssh"),
-  path.join(HOME, ".gnupg"),
-  path.join(HOME, ".aws"),
-  path.join(HOME, "config"),
-  path.join(HOME, ".config"),
-  path.join(WS, "memory"),
-  path.join(WS, "profile-images"),
-  path.join(WS, ".hatch-browser"),
-  path.join(WS, ".content-migrations"),
-  path.join(WS, "agents"),
-  path.join(WS, "system"),
-  path.join(WS, "cron.d"),
-  path.join(WS, "scheduler"),
-  path.join(WS, "proactivity"),
-  path.join(WS, "custom-skills"),
-  path.join(WS, "custom-connectors"),
-  path.join(WS, "onboarding_tour"),
-  // User archive + system-managed data (space app data/previews, device
-  // screen snaps, cron definitions, self-improvement state): never listed,
-  // never movable, restore into them refused.
-  path.join(WS, "archive"),
-  path.join(WS, "space_data"),
-  path.join(WS, "spaces"),
-  path.join(WS, "system-cron.d"),
-  path.join(WS, "self_improvement"),
-  path.join(WS, "nodes"),
-  path.join(WS, "side-chats"),
-  path.join(WS, "peer-connections"),
-  path.join(WS, ".cleanup-trash"),
+  ...rules.protectedHomeDirs.map((d) => path.join(HOME, d)),
+  ...rules.protectedWsDirs.map((d) => path.join(WS, d)),
   OWN_SPACE,
   TRASH_ROOT,
 ];
 // Pinned deliverables: anything under your_files/keep/ or
 // your_files/archive/ (subdirectory name matched case-insensitively) is
 // hard-protected. The user unpins by moving the file out themselves.
-const PINNED_ROOTS = [
-  path.join(WS, "your_files", "keep"),
-  path.join(WS, "your_files", "archive"),
-];
+const PINNED_SUBS = new Set(rules.pinnedYourFilesSubs);
+const PINNED_ROOTS = rules.pinnedYourFilesSubs.map((d) => path.join(WS, "your_files", d));
 function isPinned(abs: string): boolean {
   const relSegs = path.relative(WS, abs).split(path.sep);
   if (relSegs[0] !== "your_files" || relSegs.length < 2) return false;
   const sub = (relSegs[1] ?? "").toLowerCase();
-  return sub === "keep" || sub === "archive";
+  return PINNED_SUBS.has(sub);
 }
 const BLOCKED_ROOTS = new Set([
   HOME, WS, CACHE_ROOT, BUN_CACHE, NPM_ROOT, TRASH_ROOT, OWN_SPACE,
-  path.join(WS, "ts-spaces"),
-  path.join(WS, "space-versions"),
-  path.join(HOME, ".bun"),
-  path.join(HOME, ".bun", "install"),
-  path.join(HOME, ".local"),
-  path.join(HOME, ".local", "share"),
-  path.join(HOME, ".local", "share", "kong-jian-qing-li"),
+  ...rules.blockedWsPaths.map((segs) => path.join(WS, ...segs)),
+  ...rules.blockedHomePaths.map((segs) => path.join(HOME, ...segs)),
 ]);
-const PROTECTED_SEGMENTS = new Set([".git", ".ssh", ".config", ".gnupg", ".aws", ".docker", "dist-cvm"]);
-const SPACE_BUILD_SEG = /^\.space-build($|-)/i;
-const SPACE_ALLOWED_UNITS = new Set([
-  "node_modules", "audits", "__pycache__", ".pytest_cache", ".mypy_cache",
-  ".ruff_cache", ".turbo", ".parcel-cache", "coverage",
-]);
-const CREDENTIAL_NAME =
-  /^(session|owner|auth|credentials?|secrets?|tokens?)\.json$|^\.env(\..*)?$|^\.npmrc$|^\.netrc$|^\.git-credentials$|\.(pem|key|p12|pfx|keystore|kdbx|keytab)$|^id_(rsa|ed25519|ecdsa|dsa)(\.pub)?$|secret|credential|passwd|password|api[-_]?key|apikey|access[-_]?token|auth[-_]?token|client[-_]?secret|private[-_]?key|^cookies(\.(txt|json|sqlite))?$|^Cookies$|wallet|mnemonic|\.(db|sqlite|sqlite3)(-wal|-shm)?$|^(memory|user|identity|soul|agents|goal)\.md$|^space\.json$/i;
-const DEEP_EXEMPT = /\.(md|example|sample|template|d\.ts|map)$/i;
-const DEEP_CREDENTIAL =
-  /^\.env(\.(?!example|sample|template).*)?$|^(session|owner|auth|credentials?|secrets?|tokens?)\.json$|\.(pem|key|p12|pfx|keystore|kdbx)$|^id_(rsa|ed25519|ecdsa|dsa)$|^\.netrc$|^\.git-credentials$|api[-_]?key|apikey|access[-_]?token|client[-_]?secret|private[-_]?key|^cookies(\.(txt|json|sqlite))?$|^Cookies$|wallet.*\.(json|dat|txt)$|mnemonic.*\.(txt|json)$/i;
+const PROTECTED_SEGMENTS = new Set(rules.protectedSegments);
+const SPACE_BUILD_SEG = new RegExp(rules.spaceBuildSegPattern, "i");
+const SPACE_ALLOWED_UNITS = new Set(rules.spaceAllowedUnits);
+const CREDENTIAL_NAME = new RegExp(rules.credentialNamePattern, "i");
+const DEEP_EXEMPT = new RegExp(rules.deepExemptPattern, "i");
+const DEEP_CREDENTIAL = new RegExp(rules.deepCredentialPattern, "i");
 
 interface Referenced {
   files: Set<string>;
@@ -518,30 +480,17 @@ interface ScanItem {
   groupKey: string | null;
 }
 
-const GREEN_CACHE_DIRS = new Set([
-  "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
-  ".turbo", ".parcel-cache", ".eslintcache", "coverage",
-]);
-const IMAGE_EXT = new Set([".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif", ".heic", ".svg"]);
-const VIDEO_EXT = new Set([".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v"]);
-const AUDIO_EXT = new Set([".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac"]);
-const INSTALLER_EXT = new Set([".appimage", ".apk", ".ipa", ".exe", ".dmg", ".msi", ".deb", ".rpm"]);
-const ARCHIVE_EXT = new Set([".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".xz", ".bz2"]);
-const TEMP_EXT = new Set([".tmp", ".temp", ".pyc", ".pyo", ".swp", ".part", ".crdownload"]);
-const SAFE_CACHE_CHILDREN = new Set([
-  "pip", "uv", "yarn", "pnpm", "hatch-thumbnails", "matplotlib",
-  "fontconfig", "mesa_shader_cache", "thumbnails", "node-gyp",
-  "typescript", "babel", "eslint", "prettier", "swc", "turbo",
-  "parcel", "webpack", "vite", "deno", "go-build", "cargo",
-  "gstreamer-1.0", "imsettings", "ibus", "tracker3",
-]);
-const SENSITIVE_CACHE_CHILD =
-  /cookie|session|auth|keyring|gnupg|credential|token|dconf|urlcache|webkit|mozilla|chromium|chrome|share-snapshots|keychain/i;
-const PROJECT_MARKERS = [
-  "package.json", "pyproject.toml", "Cargo.toml", "go.mod",
-  "pom.xml", "build.gradle", "setup.py", "composer.json",
-];
-const INUSE_CATEGORY = "依赖包（在用）";
+const GREEN_CACHE_DIRS = new Set(rules.greenCacheDirs);
+const IMAGE_EXT = new Set(rules.imageExt);
+const VIDEO_EXT = new Set(rules.videoExt);
+const AUDIO_EXT = new Set(rules.audioExt);
+const INSTALLER_EXT = new Set(rules.installerExt);
+const ARCHIVE_EXT = new Set(rules.archiveExt);
+const TEMP_EXT = new Set(rules.tempExt);
+const SAFE_CACHE_CHILDREN = new Set(rules.safeCacheChildren);
+const SENSITIVE_CACHE_CHILD = new RegExp(rules.sensitiveCacheChildPattern, "i");
+const PROJECT_MARKERS = rules.projectMarkers;
+const INUSE_CATEGORY = rules.inuseCategory;
 
 function extOf(name: string): string {
   const lower = name.toLowerCase();
@@ -690,20 +639,7 @@ function fileRule(
   return null;
 }
 
-const MAX_ITEMS_PER_TIER = 800;
-
-// Keeper preference: the copy in your_files/ (user deliverables) wins,
-// feed/ copies are demoted (regenerable information-flow media); depth and
-// machine-generated names break ties inside the same tier. Mirrored in
-// tools/cleanup_tool.py, server/src/actions.ts and client/src/lib.ts.
-function keeperScore(display: string, name: string): number {
-  let score = display.split("/").length;
-  if (/\/workspace\/your_files\//.test(display)) score -= 100;
-  else if (/\/workspace\/feed\//.test(display)) score += 100;
-  if (/^\d{6,}_[0-9a-f]+\./i.test(name)) score += 10;
-  if (display.includes("data/media/")) score += 5;
-  return score;
-}
+const MAX_ITEMS_PER_TIER = rules.maxItemsPerTier;
 
 interface Standalone {
   path: string;
@@ -1083,29 +1019,8 @@ async function validateOperable(
 }
 
 // ---------- preview ----------
-const CONTENT_TYPES: Record<string, string> = {
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".png": "image/png",
-  ".webp": "image/webp",
-  ".gif": "image/gif",
-  ".bmp": "image/bmp",
-  ".avif": "image/avif",
-  ".svg": "image/svg+xml",
-  ".mp4": "video/mp4",
-  ".mov": "video/quicktime",
-  ".webm": "video/webm",
-  ".m4v": "video/x-m4v",
-  ".mp3": "audio/mpeg",
-  ".wav": "audio/wav",
-  ".m4a": "audio/mp4",
-  ".ogg": "audio/ogg",
-  ".flac": "audio/flac",
-};
-const TEXT_EXT = new Set([
-  ".txt", ".md", ".json", ".log", ".csv", ".ts", ".tsx", ".js", ".py",
-  ".sh", ".yml", ".yaml", ".toml", ".ini", ".html", ".css", ".xml", ".svg",
-]);
+const CONTENT_TYPES: Record<string, string> = rules.contentTypes;
+const TEXT_EXT = new Set(rules.textExt);
 
 async function previewPath(input: string, fromTrash: boolean) {
   const empty = {
@@ -1245,13 +1160,44 @@ function randSuffix(): string {
   return Math.random().toString(36).slice(2, 10);
 }
 
+// Logical tree stats for EXDEV copy verification: physical block counts
+// (st.blocks * 512) legitimately differ across filesystems or mount options,
+// so compare directory count, non-directory count and logical st.size sum.
+// Read/stat errors throw instead of being skipped: a tree that cannot be
+// fully inspected must fail verification and roll back, never pass by
+// omission. Symlinks are counted by their own lstat size, never followed.
+async function logicalTreeStats(
+  root: string,
+): Promise<{ dirs: number; count: number; bytes: number }> {
+  let dirs = 0;
+  let count = 0;
+  let bytes = 0;
+  const stack = [root];
+  while (stack.length > 0) {
+    const dir = stack.pop() as string;
+    const entries = await readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      const st = await lstat(full);
+      if (st.isDirectory()) {
+        dirs += 1;
+        stack.push(full);
+      } else {
+        count += 1;
+        bytes += st.size;
+      }
+    }
+  }
+  return { dirs, count, bytes };
+}
+
 async function verifyCopy(src: string, dest: string): Promise<void> {
   const srcSt = await lstat(src);
   const destSt = await lstat(dest);
   if (srcSt.isDirectory()) {
-    const s = await deepCheck(src, false);
-    const d = await deepCheck(dest, false);
-    if (s.count !== d.count || s.size !== d.size)
+    const s = await logicalTreeStats(src);
+    const d = await logicalTreeStats(dest);
+    if (s.dirs !== d.dirs || s.count !== d.count || s.bytes !== d.bytes)
       throw new Error("复制校验不一致，已回滚");
   } else if (srcSt.size !== destSt.size) {
     throw new Error("复制校验不一致，已回滚");
@@ -1279,7 +1225,10 @@ async function movePath(src: string, dest: string): Promise<void> {
   }
   const tmp = `${dest}.tmp-${randSuffix()}`;
   try {
-    await cp(src, tmp, { recursive: true, dereference: false });
+    // verbatimSymlinks: without it cp rewrites relative links to absolute
+    // targets under the old source path, which breaks once the source is
+    // removed (and makes logical-size verification fail on link length).
+    await cp(src, tmp, { recursive: true, dereference: false, verbatimSymlinks: true });
     await verifyCopy(src, tmp);
     await rename(tmp, dest);
   } catch (err) {

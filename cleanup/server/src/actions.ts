@@ -2,6 +2,8 @@ import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk"
 import { Contracts } from "@space/privileged";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import * as schema from "./schema";
+import { keeperScore } from "./shared";
+import rules from "./rules.json";
 
 // Two execution paths for filesystem work:
 // 1. Direct: privileged handlers (fast, synchronous) when the runtime can
@@ -566,36 +568,47 @@ async function loadState(ctx: Ctx): Promise<z.infer<typeof stateResponse>> {
 }
 
 // A stored scan row from before a protection-rule change must never be
-// shown or acted on if its path is protected under current rules.
+// shown or acted on if its path is protected under current rules. The
+// rule lists come from rules.json, the single source shared with
+// privileged.ts and tools/cleanup_tool.py; only guard-specific checks
+// (scan roots, own space, version/goal subtrees) stay local.
+const escapeRegExp = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const segAlt = (values: string[]) => values.map(escapeRegExp).join("|");
+const PROTECTED_SEGMENT_RE = new RegExp(
+  `(^|/)(${segAlt(rules.protectedSegments)})(/|$)|(^|/)${rules.spaceBuildSegPattern.slice(1)}`,
+  "i",
+);
+const CREDENTIAL_NAME_RE = new RegExp(rules.credentialNamePattern, "i");
+const PROTECTED_WS_DIR_RE = new RegExp(
+  `/workspace/(${segAlt(rules.protectedWsDirs)})(/|$)`,
+);
+const PINNED_YOUR_FILES_RE = new RegExp(
+  `/workspace/your_files/(${segAlt(rules.pinnedYourFilesSubs)})(/|$)`,
+  "i",
+);
+const SPACE_ALLOWED_UNITS = new Set(rules.spaceAllowedUnits);
+
 function isForbiddenStoredPath(itemPath: string, name: string): boolean {
   if (!/^\/[^/]+(\/[^/]+)*\/(workspace|\.cache|\.npm|\.bun\/install\/cache)\//.test(itemPath))
     return true;
   if (/(^|\/)\.\.(\/|$)/.test(itemPath)) return true;
-  if (/(^|\/)\.space-build($|-)|(^|\/)\.(git|ssh|config|gnupg|aws|docker)(\/|$)|(^|\/)dist-cvm(\/|$)/.test(itemPath))
-    return true;
+  if (PROTECTED_SEGMENT_RE.test(itemPath)) return true;
   if (/(^|\/)config(\/|$)/.test(itemPath) && !/\/workspace\/ts-spaces\//.test(itemPath))
     return true;
-  if (/^(session|owner|auth|credentials?|secrets?|tokens?)\.json$|^\.env(\..*)?$|^\.npmrc$|^\.netrc$|\.(pem|key|p12|pfx|keystore|kdbx|keytab)$|^id_(rsa|ed25519|ecdsa|dsa)(\.pub)?$|^cookies(\.(txt|json|sqlite))?$|^Cookies$|secret|credential|passwd|password|api[-_]?key|apikey|access[-_]?token|auth[-_]?token|client[-_]?secret|private[-_]?key|wallet|mnemonic/i.test(name))
-    return true;
+  if (CREDENTIAL_NAME_RE.test(name)) return true;
   // User archive, pinned deliverables (your_files/keep|archive) and
   // system-managed data dirs are hard-protected in both engines; stored
   // or relayed rows pointing there are dropped here too.
-  if (/\/workspace\/(memory|profile-images|\.hatch-browser|\.content-migrations|agents|system|cron\.d|scheduler|proactivity|custom-skills|custom-connectors|onboarding_tour|archive|space_data|spaces|system-cron\.d|self_improvement|nodes|side-chats|peer-connections|\.cleanup-trash)(\/|$)/.test(itemPath))
-    return true;
+  if (PROTECTED_WS_DIR_RE.test(itemPath)) return true;
   if (/\/workspace\/ts-spaces\/kong-jian-qing-li(\/|$)/.test(itemPath))
     return true;
-  if (/\/workspace\/your_files\/(keep|archive)(\/|$)/i.test(itemPath))
-    return true;
+  if (PINNED_YOUR_FILES_RE.test(itemPath)) return true;
   if (/\/workspace\/example-project\/[^/]+\.md$/i.test(itemPath))
-    return true;
-  if (/\.(db|sqlite|sqlite3)(-wal|-shm)?$|^(memory|user|identity|soul|agents|goal)\.md$|^space\.json$/i.test(name))
     return true;
   const spaceMatch = itemPath.match(/\/workspace\/ts-spaces\/[^/]+\/(.+)$/);
   if (spaceMatch) {
     const rest = (spaceMatch[1] ?? "").split("/");
-    const allowed = ["node_modules", "audits", "__pycache__", ".pytest_cache",
-      ".mypy_cache", ".ruff_cache", ".turbo", ".parcel-cache", "coverage"];
-    if (!rest.some((seg) => allowed.includes(seg))) return true;
+    if (!rest.some((seg) => SPACE_ALLOWED_UNITS.has(seg))) return true;
   }
   if (/\/workspace\/(space-versions|file-versions)\/[^/]+\/.+/.test(itemPath)) return true;
   if (/\/workspace\/goals\/[^/]+\/(files|hidden_files|references|briefs|crons)(\/|$)/.test(itemPath))
@@ -844,6 +857,8 @@ function decodeJsonFile(base64: string): unknown {
 
 interface TrashRowPayload {
   id: number;
+  // Optional only for pending ops created before this field existed.
+  runId?: number;
   path: string;
   name: string;
   displayPath: string;
@@ -919,17 +934,113 @@ async function applyMoveResults(
     if (!seenPaths.has(row.path)) errors.push(`${row.name}：后台没有返回处理结果，请重新扫描确认`);
   }
   if (movedPaths.length > 0) {
-    const samePath = await db
-      .select({ id: schema.scanItems.id })
-      .from(schema.scanItems)
-      .where(inArray(schema.scanItems.path, movedPaths));
-    if (samePath.length > 0)
-      await db.delete(schema.scanItems).where(
-        inArray(
-          schema.scanItems.id,
-          samePath.map((r) => r.id),
+    const movedRows = rows.filter((r) => movedPaths.includes(r.path));
+    let sourceRunIds = [
+      ...new Set(
+        movedRows
+          .map((r) => r.runId)
+          .filter((runId): runId is number => typeof runId === "number"),
+      ),
+    ];
+    if (sourceRunIds.length === 0) {
+      // Pending ops created before runId was recorded: infer it only from
+      // the exact selected row ids. If a rescan replaced those rows, do not
+      // guess by path and risk deleting/deducting the new scan's items.
+      const selectedRows = await db
+        .select({ runId: schema.scanItems.runId })
+        .from(schema.scanItems)
+        .where(inArray(schema.scanItems.id, movedRows.map((r) => r.id)));
+      sourceRunIds = [...new Set(selectedRows.map((r) => r.runId))];
+    }
+    if (sourceRunIds.length > 0) {
+      const runItems = await db
+        .select({
+          id: schema.scanItems.id,
+          runId: schema.scanItems.runId,
+          path: schema.scanItems.path,
+          tier: schema.scanItems.tier,
+          category: schema.scanItems.category,
+          size: schema.scanItems.size,
+        })
+        .from(schema.scanItems)
+        .where(inArray(schema.scanItems.runId, sourceRunIds));
+      // Remove exact-path rows in every tier, plus rows nested inside a
+      // moved directory: they physically rode along and must not remain as
+      // stale selectable items or keep inflating the headline totals.
+      const removedItems = runItems.filter((item) =>
+        movedRows.some(
+          (row) =>
+            item.path === row.path ||
+            (row.kind === "dir" && item.path.startsWith(row.path + "/")),
         ),
       );
+      if (removedItems.length > 0) {
+        const [latestRun] = await db
+          .select({ id: schema.scanRuns.id })
+          .from(schema.scanRuns)
+          .orderBy(desc(schema.scanRuns.id))
+          .limit(1);
+        let dropGreenBytes = 0;
+        let dropGreenCount = 0;
+        let dropYellowBytes = 0;
+        let dropYellowCount = 0;
+        let dropRedCount = 0;
+        let dropInuseBytes = 0;
+        if (latestRun) {
+          for (const item of removedItems) {
+            if (item.runId !== latestRun.id) continue;
+            if (item.tier === "green" && item.category !== "重复副本") {
+              dropGreenBytes += item.size;
+              dropGreenCount += 1;
+            } else if (item.tier === "yellow" && item.category !== "重复副本") {
+              if (item.category === "依赖包（在用）") {
+                dropInuseBytes += item.size;
+              } else {
+                dropYellowBytes += item.size;
+              }
+              dropYellowCount += 1;
+            } else if (item.tier === "red") {
+              dropRedCount += 1;
+            }
+          }
+        }
+        const deleteRemoved = db.delete(schema.scanItems).where(
+          inArray(
+            schema.scanItems.id,
+            removedItems.map((r) => r.id),
+          ),
+        );
+        const hasDeduction =
+          latestRun &&
+          (dropGreenBytes > 0 ||
+            dropGreenCount > 0 ||
+            dropYellowBytes > 0 ||
+            dropYellowCount > 0 ||
+            dropRedCount > 0 ||
+            dropInuseBytes > 0);
+        if (hasDeduction) {
+          // Relative SQL updates, batched with the row deletion: concurrent
+          // move results cannot overwrite each other's deduction with a
+          // stale absolute total, and a crash cannot split the two writes.
+          await db.batch([
+            deleteRemoved,
+            db
+              .update(schema.scanRuns)
+              .set({
+                greenBytes: sql`max(0, ${schema.scanRuns.greenBytes} - ${dropGreenBytes})`,
+                greenCount: sql`max(0, ${schema.scanRuns.greenCount} - ${dropGreenCount})`,
+                yellowBytes: sql`max(0, ${schema.scanRuns.yellowBytes} - ${dropYellowBytes})`,
+                yellowCount: sql`max(0, ${schema.scanRuns.yellowCount} - ${dropYellowCount})`,
+                redCount: sql`max(0, ${schema.scanRuns.redCount} - ${dropRedCount})`,
+                inuseBytes: sql`max(0, ${schema.scanRuns.inuseBytes} - ${dropInuseBytes})`,
+              })
+              .where(eq(schema.scanRuns.id, latestRun.id)),
+          ]);
+        } else {
+          await deleteRemoved;
+        }
+      }
+    }
   }
   return { pending: false, opId: null, okCount, failCount: errors.length, totalBytes, errors, trashIds };
 }
@@ -981,6 +1092,11 @@ async function applyPurgeResults(
   ctx: Ctx,
   rows: RestoreRowPayload[],
   results: { trashPath: string; ok: boolean; freedBytes: number; error: string | null }[],
+  // Only the agent path may confirm a zombie row: the direct privileged
+  // sandbox can also answer "not found" for files it simply cannot see.
+  // A direct all-missing batch falls through to the agent via
+  // looksRestricted; a mixed direct batch keeps the missing row for retry.
+  allowMissing = false,
 ): Promise<OpResult> {
   const db = ctx.db<typeof schema>();
   const byTrashPath = new Map(rows.map((r) => [r.trashPath, r]));
@@ -1009,6 +1125,30 @@ async function applyPurgeResults(
         detail: row.category,
         createdAt: new Date(),
       });
+    } else if (
+      allowMissing &&
+      result.error &&
+      /^文件已不存在|ENOENT/.test(result.error)
+    ) {
+      // File already disappeared from disk outside the space (e.g. manual rm
+      // or crash after unlink): mark purged with 0 freed bytes so the zombie
+      // row does not stay stuck in the trash tab forever.
+      const updated = await db
+        .update(schema.trashItems)
+        .set({ status: "purged", size: 0, resolvedAt: new Date() })
+        .where(and(eq(schema.trashItems.id, row.id), eq(schema.trashItems.status, "in_trash")))
+        .returning({ id: schema.trashItems.id });
+      if (updated.length > 0) {
+        okCount += 1;
+        await db.insert(schema.cleanupLog).values({
+          action: "purge",
+          name: row.name,
+          displayPath: row.displayPath,
+          size: 0,
+          detail: `${row.category}（磁盘文件已不存在，仅清理记录）`,
+          createdAt: new Date(),
+        });
+      }
     } else {
       errors.push(`${row.name}：${result.error ?? "彻底删除失败"}`);
     }
@@ -1231,6 +1371,15 @@ export const Actions = {
           ? `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`
           : `${Math.round(bytes / 1024 / 1024)} MB`;
       const warnAlerts = state.alerts.filter((a) => a.level === "warn");
+      const staleTrash = state.trash.filter(
+        (t) => Date.now() - t.trashedAtMs > 30 * 24 * 60 * 60 * 1000,
+      );
+      const trashNote =
+        state.trashBytes > 0
+          ? staleTrash.length > 0
+            ? `回收站待释放 ${fmt(state.trashBytes)}（含 ${staleTrash.length} 项放超 30 天）。`
+            : `回收站待释放 ${fmt(state.trashBytes)}。`
+          : "";
       // Pending scan: base the reminder on the latest completed scan so a
       // crossed line is never silently dropped while scanning.
       const over = warnAlerts.length > 0;
@@ -1246,11 +1395,11 @@ export const Actions = {
         alerts: warnAlerts.map((a) => `${a.title}：${a.detail}`),
         summary: pending
           ? over
-            ? `新扫描还在后台进行；按上次扫描结果已经超线（${warnAlerts.map((a) => a.title).join("；")}），能清 ${fmt(state.cleanableBytes)}。等扫描完成后用 getState 复核再提醒用户。`
-            : "扫描已在后台进行，完成后查看空间清理空间的最新结果再判断是否提醒；不要因为 pending 就放弃这次提醒判断。"
+            ? `新扫描还在后台进行；按上次扫描结果已经超线（${warnAlerts.map((a) => a.title).join("；")}），能清 ${fmt(state.cleanableBytes)}。${trashNote}等扫描完成后用 getState 复核再提醒用户。`
+            : `扫描已在后台进行，${trashNote}完成后查看空间清理空间的最新结果再判断是否提醒；不要因为 pending 就放弃这次提醒判断。`
           : over
-            ? `${warnAlerts.map((a) => a.title).join("；")}。能清 ${fmt(state.cleanableBytes)}（提醒线 ${fmt(state.thresholdBytes)}），重复文件可省 ${fmt(state.scan?.dupWastedBytes ?? 0)}。建议打开「空间清理」看提醒、勾选清理。`
-            : `能清 ${fmt(state.cleanableBytes)}，没超过提醒线 ${fmt(state.thresholdBytes)}，占用也没暴涨，无需提醒。`,
+            ? `${warnAlerts.map((a) => a.title).join("；")}。能清 ${fmt(state.cleanableBytes)}（提醒线 ${fmt(state.thresholdBytes)}），重复文件可省 ${fmt(state.scan?.dupWastedBytes ?? 0)}。${trashNote}建议打开「空间清理」看提醒、勾选清理。`
+            : `能清 ${fmt(state.cleanableBytes)}，没超过提醒线 ${fmt(state.thresholdBytes)}，占用也没暴涨，无需提醒。${trashNote}`,
       };
     },
   }),
@@ -1510,7 +1659,7 @@ export const Actions = {
           if (!copies.every((c) => selectedPaths.has(c.path))) continue;
           const keeper = [...copies].sort(
             (a, b) =>
-              keeperScoreOf(a.displayPath, a.name) - keeperScoreOf(b.displayPath, b.name) ||
+              keeperScore(a.displayPath, a.name) - keeperScore(b.displayPath, b.name) ||
               a.mtimeMs - b.mtimeMs,
           )[0];
           if (keeper) {
@@ -1528,6 +1677,7 @@ export const Actions = {
       }
       const payloadRows: TrashRowPayload[] = selected.map((r) => ({
         id: r.id,
+        runId: r.runId,
         path: r.path,
         name: r.name,
         displayPath: r.displayPath,
@@ -1755,6 +1905,7 @@ export const Actions = {
           ctx,
           payload.rows as RestoreRowPayload[],
           parsed.results,
+          true,
         );
       } else {
         throw new Error("任务类型不匹配");
@@ -1768,17 +1919,6 @@ export const Actions = {
   }),
 } satisfies ActionsModule;
 
-// Keeper preference: your_files/ copy wins, feed/ copies demoted; depth
-// and machine-generated names break ties. Mirrored in privileged.ts,
-// tools/cleanup_tool.py and client/src/lib.ts — keep all four identical.
-function keeperScoreOf(displayPath: string, name: string): number {
-  let score = displayPath.split("/").length;
-  if (/\/workspace\/your_files\//.test(displayPath)) score -= 100;
-  else if (/\/workspace\/feed\//.test(displayPath)) score += 100;
-  if (/^\d{6,}_[0-9a-f]+\./i.test(name)) score += 10;
-  if (displayPath.includes("data/media/")) score += 5;
-  return score;
-}
 
 async function markPreviewed(ctx: Ctx, itemPath: string) {
   const db = ctx.db<typeof schema>();

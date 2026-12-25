@@ -1,0 +1,237 @@
+{
+  "maxDepth": 28,
+  "maxItemsPerTier": 800,
+  "inuseCategory": "依赖包（在用）",
+  "protectedHomeDirs": [
+    "memory",
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    "config",
+    ".config"
+  ],
+  "protectedWsDirs": [
+    "memory",
+    "profile-images",
+    ".hatch-browser",
+    ".content-migrations",
+    "agents",
+    "system",
+    "cron.d",
+    "scheduler",
+    "proactivity",
+    "custom-skills",
+    "custom-connectors",
+    "onboarding_tour",
+    "archive",
+    "space_data",
+    "spaces",
+    "system-cron.d",
+    "self_improvement",
+    "nodes",
+    "side-chats",
+    "peer-connections",
+    ".cleanup-trash"
+  ],
+  "pinnedYourFilesSubs": [
+    "keep",
+    "archive"
+  ],
+  "blockedHomePaths": [
+    [
+      ".bun"
+    ],
+    [
+      ".bun",
+      "install"
+    ],
+    [
+      ".local"
+    ],
+    [
+      ".local",
+      "share"
+    ],
+    [
+      ".local",
+      "share",
+      "kong-jian-qing-li"
+    ]
+  ],
+  "blockedWsPaths": [
+    [
+      "ts-spaces"
+    ],
+    [
+      "space-versions"
+    ]
+  ],
+  "protectedSegments": [
+    ".git",
+    ".ssh",
+    ".config",
+    ".gnupg",
+    ".aws",
+    ".docker",
+    "dist-cvm"
+  ],
+  "spaceBuildSegPattern": "^\\.space-build($|-)",
+  "spaceAllowedUnits": [
+    "node_modules",
+    "audits",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".turbo",
+    ".parcel-cache",
+    "coverage"
+  ],
+  "credentialNamePattern": "^(session|owner|auth|credentials?|secrets?|tokens?)\\.json$|^\\.env(\\..*)?$|^\\.npmrc$|^\\.netrc$|^\\.git-credentials$|\\.(pem|key|p12|pfx|keystore|kdbx|keytab)$|^id_(rsa|ed25519|ecdsa|dsa)(\\.pub)?$|secret|credential|passwd|password|api[-_]?key|apikey|access[-_]?token|auth[-_]?token|client[-_]?secret|private[-_]?key|^cookies(\\.(txt|json|sqlite))?$|^Cookies$|wallet|mnemonic|\\.(db|sqlite|sqlite3)(-wal|-shm)?$|^(memory|user|identity|soul|agents|goal)\\.md$|^space\\.json$",
+  "deepExemptPattern": "\\.(md|example|sample|template|d\\.ts|map)$",
+  "deepCredentialPattern": "^\\.env(\\.(?!example|sample|template).*)?$|^(session|owner|auth|credentials?|secrets?|tokens?)\\.json$|\\.(pem|key|p12|pfx|keystore|kdbx)$|^id_(rsa|ed25519|ecdsa|dsa)$|^\\.netrc$|^\\.git-credentials$|api[-_]?key|apikey|access[-_]?token|client[-_]?secret|private[-_]?key|^cookies(\\.(txt|json|sqlite))?$|^Cookies$|wallet.*\\.(json|dat|txt)$|mnemonic.*\\.(txt|json)$",
+  "greenCacheDirs": [
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".turbo",
+    ".parcel-cache",
+    ".eslintcache",
+    "coverage"
+  ],
+  "imageExt": [
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".webp",
+    ".gif",
+    ".bmp",
+    ".avif",
+    ".heic",
+    ".svg"
+  ],
+  "videoExt": [
+    ".mp4",
+    ".mov",
+    ".webm",
+    ".mkv",
+    ".avi",
+    ".m4v"
+  ],
+  "audioExt": [
+    ".mp3",
+    ".wav",
+    ".m4a",
+    ".ogg",
+    ".flac",
+    ".aac"
+  ],
+  "installerExt": [
+    ".appimage",
+    ".apk",
+    ".ipa",
+    ".exe",
+    ".dmg",
+    ".msi",
+    ".deb",
+    ".rpm"
+  ],
+  "archiveExt": [
+    ".zip",
+    ".7z",
+    ".rar",
+    ".tar",
+    ".gz",
+    ".tgz",
+    ".xz",
+    ".bz2"
+  ],
+  "tempExt": [
+    ".tmp",
+    ".temp",
+    ".pyc",
+    ".pyo",
+    ".swp",
+    ".part",
+    ".crdownload"
+  ],
+  "safeCacheChildren": [
+    "pip",
+    "uv",
+    "yarn",
+    "pnpm",
+    "hatch-thumbnails",
+    "matplotlib",
+    "fontconfig",
+    "mesa_shader_cache",
+    "thumbnails",
+    "node-gyp",
+    "typescript",
+    "babel",
+    "eslint",
+    "prettier",
+    "swc",
+    "turbo",
+    "parcel",
+    "webpack",
+    "vite",
+    "deno",
+    "go-build",
+    "cargo",
+    "gstreamer-1.0",
+    "imsettings",
+    "ibus",
+    "tracker3"
+  ],
+  "sensitiveCacheChildPattern": "cookie|session|auth|keyring|gnupg|credential|token|dconf|urlcache|webkit|mozilla|chromium|chrome|share-snapshots|keychain",
+  "projectMarkers": [
+    "package.json",
+    "pyproject.toml",
+    "Cargo.toml",
+    "go.mod",
+    "pom.xml",
+    "build.gradle",
+    "setup.py",
+    "composer.json"
+  ],
+  "contentTypes": {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+    ".avif": "image/avif",
+    ".svg": "image/svg+xml",
+    ".mp4": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".m4v": "video/x-m4v",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".m4a": "audio/mp4",
+    ".ogg": "audio/ogg",
+    ".flac": "audio/flac"
+  },
+  "textExt": [
+    ".txt",
+    ".md",
+    ".json",
+    ".log",
+    ".csv",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".py",
+    ".sh",
+    ".yml",
+    ".yaml",
+    ".toml",
+    ".ini",
+    ".html",
+    ".css",
+    ".xml",
+    ".svg"
+  ]
+}
