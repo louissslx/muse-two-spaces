@@ -1,0 +1,8 @@
+{
+  "description": "A storage cleanup space that scans the user's Muse workspace, groups cleanable files by risk, and lets the user preview, select, move items to a recoverable trash, and restore them.",
+  "entry": "client/dist/index.html",
+  "name": "空间清理",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "kong-jian-qing-li"
+}

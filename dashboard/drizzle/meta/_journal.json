@@ -1,0 +1,83 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1796999280667,
+      "tag": "0001_initial",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1796999280667,
+      "tag": "0002_dashboard_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797003295634,
+      "tag": "0003_capability_entries",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1797003372787,
+      "tag": "0004_capability_disabled_switches",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797003530930,
+      "tag": "0005_capability_display_prefs",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1797004627472,
+      "tag": "0006_capability_usage_update_disable_linkage",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797255302411,
+      "tag": "0007_quota_card_state",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1798172743195,
+      "tag": "0008_service_events",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1798175872059,
+      "tag": "0009_capability_update_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1798177777972,
+      "tag": "0010_capability_update_decision_approval",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1798178237873,
+      "tag": "0011_ui_ux_pro_max_approved_update_done",
+      "breakpoints": true
+    }
+  ]
+}

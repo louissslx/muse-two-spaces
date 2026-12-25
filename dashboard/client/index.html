@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      // 主题记忆首帧生效防闪烁：手动浅/深按存的选择，跟随系统按
+      // 系统当前深浅写有效值（App 里会继续监听系统切换）。
+      try {
+        var t = localStorage.getItem("muse-yi-biao-pan-theme");
+        if (t === "light" || t === "dark") {
+          document.documentElement.dataset.theme = t;
+        } else {
+          document.documentElement.dataset.theme = window.matchMedia(
+            "(prefers-color-scheme: dark)",
+          ).matches
+            ? "dark"
+            : "light";
+        }
+      } catch (e) {
+        // 存储不可用时不设，theme.css 的媒体查询兜底跟随系统
+      }
+    </script>
+    <!-- Empty inline icon: stops the browser fetching /favicon.ico, which
+         lives outside the space's routes and fails auth. -->
+    <link rel="icon" href="data:," />
+    <title>Muse 仪表盘</title>
+    <script src="./src/main.tsx" type="module"></script>
+  </head>
+  <body>
+    <div
+      data-generated-space-root=""
+    ></div>
+  </body>
+</html>

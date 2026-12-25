@@ -1,0 +1,130 @@
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+  --text-4xl: 36px;
+  --text-4xl--line-height: 40px;
+  --text-5xl: 48px;
+  --text-5xl--line-height: 52px;
+}
+
+:root {
+  color-scheme: light dark;
+  --bg: #eef1f4;
+  --surface: #ffffff;
+  --surface-alt: #e3e9ee;
+  --text: #16202a;
+  --dim: #4c5d6a;
+  --border: #d3dde4;
+  --accent: #15803d;
+  --on-accent: #ffffff;
+  --green: #15803d;
+  --amber: #b45309;
+  --red: #b91c1c;
+  /* Capsules: dark enough for white text at AA contrast */
+  --green-capsule: #15803d;
+  --on-green-capsule: #ffffff;
+  --amber-capsule: #92400e;
+  --on-amber-capsule: #ffffff;
+  --red-capsule: #b91c1c;
+  --on-red-capsule: #ffffff;
+  --radius: 14px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface-alt);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f1419;
+    --surface: #1a222b;
+    --surface-alt: #232f3a;
+    --text: #e8eef4;
+    --dim: #a7b6c2;
+    --border: #2b3947;
+    --accent: #22c55e;
+    --on-accent: #06130a;
+    --green: #4ade80;
+    --amber: #fbbf24;
+    --red: #f87171;
+    /* Bright capsules take dark text in dark mode (AA contrast) */
+    --green-capsule: #4ade80;
+    --on-green-capsule: #052e16;
+    --amber-capsule: #fbbf24;
+    --on-amber-capsule: #451a03;
+    --red-capsule: #f87171;
+    --on-red-capsule: #450a0a;
+  }
+}
+
+/* Manual theme override (toggle in the header) */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1419;
+  --surface: #1a222b;
+  --surface-alt: #232f3a;
+  --text: #e8eef4;
+  --dim: #a7b6c2;
+  --border: #2b3947;
+  --accent: #22c55e;
+  --on-accent: #06130a;
+  --green: #4ade80;
+  --amber: #fbbf24;
+  --red: #f87171;
+  --green-capsule: #4ade80;
+  --on-green-capsule: #052e16;
+  --amber-capsule: #fbbf24;
+  --on-amber-capsule: #451a03;
+  --red-capsule: #f87171;
+  --on-red-capsule: #450a0a;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+/* Frosted-glass bars */
+.frosted {
+  background: color-mix(in srgb, var(--bg) 72%, transparent);
+  backdrop-filter: blur(14px) saturate(1.4);
+  -webkit-backdrop-filter: blur(14px) saturate(1.4);
+}
+.frosted-surface {
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  backdrop-filter: blur(14px) saturate(1.4);
+  -webkit-backdrop-filter: blur(14px) saturate(1.4);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2.25rem;
+  }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+      "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  }
+}
