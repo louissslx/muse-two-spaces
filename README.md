@@ -1,22 +1,29 @@
-# Muse 两个空间：空间清理 + Muse 仪表盘
+# Muse 三个空间：空间清理 + Muse 仪表盘 + 浏览器/IP 状态
 
-> 告别工作区越堆越大、技能服务散落各处：一个空间管清理，一个空间看全貌，删除可恢复、更新先审后装。
+> 告别工作区越堆越大、技能服务散落各处、上网被拦还不知道为什么：一个空间管清理，一个空间看全貌，一个空间看 Muse 上网走哪条路。
 
 **中文** | [English](README.en.md)
 
 [![GitHub stars](https://img.shields.io/github/stars/louissslx/muse-two-spaces?style=social)](https://github.com/louissslx/muse-two-spaces)
 [![爱发电](https://img.shields.io/badge/%E7%88%B1%E5%8F%91%E7%94%B5-Louis%E5%A4%A7%E9%AD%94%E7%8E%8B-946ce6)](https://afdian.com/a/louisdamowang)
 
-[问题反馈（Issues）](https://github.com/louissslx/muse-two-spaces/issues) · [空间清理说明](cleanup/README.md) · [仪表盘说明](dashboard/README.md)
+[问题反馈（Issues）](https://github.com/louissslx/muse-two-spaces/issues) · [空间清理说明](cleanup/README.md) · [仪表盘说明](dashboard/README.md) · [浏览器/IP 状态说明](browser-ip-space/README.md)
 
-两个给 [Muse](https://muse.ai) 用的 TypeScript 空间（web artifact），都是日常真在用的工具，不是演示品：
+三个给 [Muse](https://muse.ai) 用的 TypeScript 空间（web artifact），都是日常真在用的工具，不是演示品：
 
 | 空间 | 一句话 | 目录 |
 |---|---|---|
 | **空间清理** | 扫描 Muse 工作区占用，按风险三档列出可清理文件，预览勾选后先进可恢复回收站 | [`cleanup/`](cleanup/) |
 | **Muse 仪表盘** | 一页看清额度、项目、能力库（技能/服务/外装）和文件占用，含停用开关与外装一键更新 | [`dashboard/`](dashboard/) |
+| **浏览器/IP 状态** | 一眼看清 Muse 上网走住宅还是机房网络、IP 干不干净，点一下就能实测 | [`browser-ip-space/`](browser-ip-space/) |
 
-两个空间可以只装一个，互不依赖。把对应目录的链接发给你的 Muse，说「照 README 装这个空间」即可。
+三个空间可以只装一个，互不依赖。把对应目录的链接发给你的 Muse，说「照 README 装这个空间」即可。
+
+## 浏览器/IP 状态长这样
+
+<img src="browser-ip-space/docs/screenshot.svg" alt="浏览器/IP 状态页面示意图（照真机页面画的，IP 已打码）：住宅环境 7% 极度纯净，机房环境 88% 极度风险" width="360">
+
+*上面是现在走哪条路、分数多少，下面点一下就能切换、实测。详细说明见 [`browser-ip-space/README.md`](browser-ip-space/README.md)。*
 
 ## 30 秒装机口令（复制发给你的 Muse）
 
@@ -55,14 +62,14 @@ Muse 用久了会有两个烦恼：一是工作区越堆越大，不知道什么
 
 ## 安装
 
-1. 把本仓库链接发给你的 Muse，说明装哪一个（或两个都装）；
+1. 把本仓库链接发给你的 Muse，说明装哪一个（或都装）；
 2. 它会按对应目录 README 的重建步骤新建空间、放入源码、装依赖、构建（依赖平台内置的 `@hatch/space-sdk`，需在 Muse 环境中由平台安装构建，不能在普通本机直接 `bun install`）；
 3. 首次打开都是空状态：空间清理会自动只读扫描你的工作区，仪表盘点「全部刷新」采集现况；
 4. 示例名称（如重点项目目录名、额度账号）按 README 说明改成你自己的，没有就保留示例、不影响使用。
 
 ## 隐私
 
-本仓库代码已逐项脱敏：不含任何真实账号、项目名、文件清单、扫描历史、额度数字、凭据或数据库文件。两个空间运行时的数据只存在你自己的 Muse 里，不上传任何地方。
+本仓库代码已逐项脱敏：不含任何真实账号、项目名、文件清单、扫描历史、额度数字、凭据或数据库文件。三个空间运行时的数据只存在你自己的 Muse 里，不上传任何地方。
 
 ## 常见问题
 
@@ -72,13 +79,13 @@ Muse 用久了会有两个烦恼：一是工作区越堆越大，不知道什么
 
 **外装更新会不会装进坏东西？** 更新前先逐项审改动，只复制技能内容文件，不运行安装脚本、不装二进制；发现索要凭证、外发数据等可疑内容会停下来请你决定，旧版原样不动。更新前自动备份，可回滚。
 
-**需要付费吗？** 不需要，两个空间都是本地源码，额度卡显示的是你自己的额度情况。
+**需要付费吗？** 不需要，三个空间都是本地源码，额度卡显示的是你自己的额度情况。
 
 ---
 
 ## 支持这个项目
 
-这两个空间是日常真在用、持续维护的工具。如果它帮你省下了折腾时间，欢迎点个 **Star ⭐** 让更多 Muse 用户看到——对你有用，就点个星，这是最直接的支持。
+这三个空间是日常真在用、持续维护的工具。如果它帮你省下了折腾时间，欢迎点个 **Star ⭐** 让更多 Muse 用户看到——对你有用，就点个星，这是最直接的支持。
 
 如果你愿意请作者喝杯咖啡，也可以通过 [爱发电 · Louis大魔王](https://afdian.com/a/louisdamowang) 自愿打赏。收到的支持会用于测试设备、服务器等投入，帮助项目更快、更持续地更新迭代。
 
