@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1000" viewBox="0 0 800 1000" font-family="-apple-system,'PingFang SC','Microsoft YaHei',sans-serif">
+<rect width="800" height="1000" fill="#0b100e"/>
+<text x="48" y="90" font-size="52" font-weight="700" fill="#f2f6f3">Muse 仪表盘</text>
+<text x="48" y="140" font-size="30" fill="#93a69b">示意图 · 数字为示例</text>
+<rect x="32" y="180" width="352" height="200" rx="28" fill="#151d19" stroke="#2c3a33"/>
+<text x="64" y="245" font-size="34" fill="#f2f6f3">额度</text>
+<text x="64" y="320" font-size="52" font-weight="700" fill="#2ee6a8">示例 %</text>
+<rect x="416" y="180" width="352" height="200" rx="28" fill="#151d19" stroke="#2c3a33"/>
+<text x="448" y="245" font-size="34" fill="#f2f6f3">项目</text>
+<text x="448" y="320" font-size="40" fill="#93a69b">状态一览</text>
+<rect x="32" y="415" width="736" height="180" rx="28" fill="#151d19" stroke="#2c3a33"/>
+<text x="64" y="485" font-size="38" fill="#f2f6f3">能力库</text>
+<text x="64" y="545" font-size="30" fill="#93a69b">技能 · 服务 · 外装 · 停用开关</text>
+<rect x="32" y="630" width="736" height="150" rx="28" fill="#151d19" stroke="#2c3a33"/>
+<text x="64" y="700" font-size="38" fill="#f2f6f3">文件占用</text>
+<text x="64" y="750" font-size="30" fill="#93a69b">目录排行 · 查不到如实标</text>
+<rect x="32" y="815" width="736" height="100" rx="50" fill="none" stroke="#2ea8e6" stroke-width="3"/>
+<text x="400" y="880" font-size="38" fill="#2ea8e6" text-anchor="middle">全部刷新</text>
+</svg>

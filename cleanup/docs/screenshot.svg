@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1000" viewBox="0 0 800 1000" font-family="-apple-system,'PingFang SC','Microsoft YaHei',sans-serif">
+<rect width="800" height="1000" fill="#0b100e"/>
+<text x="48" y="90" font-size="52" font-weight="700" fill="#f2f6f3">空间清理</text>
+<text x="48" y="140" font-size="30" fill="#93a69b">示意图 · 数字为示例</text>
+<rect x="32" y="180" width="736" height="150" rx="28" fill="#151d19" stroke="#2c3a33"/>
+<text x="64" y="245" font-size="36" fill="#f2f6f3">工作区占用</text>
+<text x="736" y="255" font-size="56" font-weight="700" fill="#2ee6a8" text-anchor="end">示例 GB</text>
+<text x="64" y="300" font-size="28" fill="#93a69b">只读扫描 · 不动文件</text>
+<rect x="32" y="360" width="736" height="130" rx="28" fill="#151d19" stroke="#2c3a33"/>
+<circle cx="84" cy="425" r="16" fill="#2ee6a8"/><text x="124" y="438" font-size="38" fill="#f2f6f3">🟢 无风险</text>
+<text x="736" y="438" font-size="32" fill="#93a69b" text-anchor="end">缓存 · 临时文件</text>
+<rect x="32" y="515" width="736" height="130" rx="28" fill="#151d19" stroke="#2c3a33"/>
+<circle cx="84" cy="580" r="16" fill="#f5c542"/><text x="124" y="593" font-size="38" fill="#f2f6f3">🟡 谨慎</text>
+<text x="736" y="593" font-size="32" fill="#93a69b" text-anchor="end">先预览再勾选</text>
+<rect x="32" y="670" width="736" height="130" rx="28" fill="#151d19" stroke="#2c3a33"/>
+<circle cx="84" cy="735" r="16" fill="#ff6b6b"/><text x="124" y="748" font-size="38" fill="#f2f6f3">🔴 大文件</text>
+<text x="736" y="748" font-size="32" fill="#93a69b" text-anchor="end">逐项确认</text>
+<rect x="32" y="835" width="736" height="100" rx="50" fill="none" stroke="#2ea8e6" stroke-width="3"/>
+<text x="400" y="900" font-size="38" fill="#2ea8e6" text-anchor="middle">移入可恢复回收站</text>
+</svg>

@@ -10,7 +10,7 @@
     "build:client": "bun ./client/build.mjs"
   },
   "dependencies": {
-    "@hatch/space-sdk": "file:./space-sdk.tgz",
+    "@hatch/space-sdk": "file:/opt/hatch/skills/spaces/ts-runtime/dist/space-sdk.tgz",
     "@tanstack/react-query": "5.100.10",
     "drizzle-orm": "0.45.2",
     "react": "19.2.5",
